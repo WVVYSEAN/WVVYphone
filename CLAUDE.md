@@ -32,7 +32,7 @@ python manage.py collectstatic --noinput
 
 All login is **Google OAuth only** — no username/password. The flow lives in `google_login` / `google_callback` in `crm/views.py`. Access is invite-only: `google_callback` checks `InvitedEmail` before creating a session.
 
-`MASTER_EMAIL` (set in `config/settings.py`) bypasses the `InvitedEmail` check and has implicit admin rights everywhere.
+`MASTER_EMAIL` (set in `config/settings.py`) bypasses the `InvitedEmail` check and has implicit admin rights everywhere. `MASTER_EMAILS` is an optional comma-separated env var granting the same rights to additional addresses; `config/settings.MASTER_EMAILS` is the merged lowercase list of both. Never compare against `MASTER_EMAIL` directly — use `_is_master(user_or_email)` in `views.py`, which accepts either a `User` or a plain email string.
 
 Two decorators gate views:
 - `@workspace_required` — for page views; redirects on failure; injects `workspace, membership` kwargs
@@ -52,6 +52,18 @@ Admin-level checks use `_is_admin(request, membership)` which returns True for M
 Every piece of CRM data (`Contact`, `Company`, `Opportunity`, `EmailThread`, etc.) has a `workspace` FK. All queries must be scoped: `Contact.objects.filter(workspace=workspace, ...)`.
 
 `WorkspaceMembership` links users to workspaces with roles: `owner`, `admin`, `member`. The active workspace is tracked in `request.session['active_workspace_id']`.
+
+### Company Provisioning
+
+New companies (workspaces) are provisioned by master accounts only, from **Settings → WVVY Only → Provision a New Company**, or from the standalone `/workspaces/create/` page reached via `[switch]` in the header → `/workspaces/`.
+
+Both entry points call the same helper, `_provision_workspace(...)` in `views.py`, which creates the `Workspace`, the owner `User` + `WorkspaceMembership`, an owner-level membership for the provisioning master, the `HeatSettings` row, and invites for admins/members. Do not duplicate this logic — extend the helper.
+
+**`copy_settings_from`** — a workspace pk. When set, `_clone_workspace_settings()` copies every `HeatSettings` field (Resend key, from-address, reply domain, outreach copy, signature, AI config, thresholds, drip settings) plus the `EmailTemplate` library onto the new workspace. When blank, the new workspace gets default `HeatSettings` and **cannot send email** until its own Resend key is added. Attachments and images are not copied.
+
+`_add_workspace_members()` sets `workspace` and `role` on the `InvitedEmail` record when it isn't already pointed at a workspace. This matters because `google_callback` only creates a membership on first login when the invite record carries a workspace — without it an invited user lands with no workspace access. It never repoints an invite that already belongs to another workspace.
+
+Provisioning is exposed as `POST /api/workspaces/provision/` (JSON: `name`, `owner_email`, `admin_emails`, `member_emails`, `copy_settings_from`). It returns 403 for non-masters and 400 with a readable message for validation errors, including duplicate company names (names are unique case-insensitively).
 
 ### Settings / Configuration
 

@@ -741,7 +741,7 @@
       <div class="flex items-center justify-between">
         <div>
           <h1 class="text-lg font-bold" style="color:var(--text-primary)">WVVY Only</h1>
-          <p class="text-xs text-amber-500 mt-0.5">Visible to seanconormcdonnell@gmail.com only</p>
+          <p class="text-xs text-amber-500 mt-0.5">Visible to WVVY master accounts only</p>
         </div>
         <button onclick="saveSettings()" class="wvvy-btn-primary">Save Changes</button>
       </div>
@@ -774,6 +774,95 @@
 
       <div class="flex justify-end">
         <button onclick="saveSettings()" class="wvvy-btn-primary">Save Changes</button>
+      </div>
+
+      <!-- Provision a new company -->
+      <div class="wvvy-card overflow-hidden">
+        <div class="px-6 py-4" style="border-bottom:1px solid var(--border-subtle)">
+          <h2 class="wvvy-section-label" style="font-size:0.75rem;font-weight:700">Provision a New Company</h2>
+          <p class="text-xs mt-0.5" style="color:var(--text-tertiary)">
+            Creates an isolated workspace with its own leads, contacts and team. Saved immediately — the Save Changes button above does not apply here.
+          </p>
+        </div>
+        <div class="px-6 py-5 space-y-4">
+
+          <div class="grid sm:grid-cols-2 gap-4">
+            <div>
+              <label class="block text-xs font-semibold text-zinc-400 mb-1.5">Company Name <span class="text-red-500">*</span></label>
+              <input type="text" id="prov-name" placeholder="e.g. Pend" class="wvvy-input" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-zinc-400 mb-1.5">Owner Email <span class="text-red-500">*</span></label>
+              <input type="email" id="prov-owner" placeholder="owner@company.com" class="wvvy-input" />
+            </div>
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-zinc-400 mb-1.5">
+              Copy Settings From
+              <span class="font-normal text-zinc-500">— API keys, templates, AI config and thresholds</span>
+            </label>
+            <select id="prov-copy-from" class="wvvy-input">
+              {% for ws in all_workspaces %}
+              <option value="{{ ws.pk }}" {% if ws.pk == workspace.pk %}selected{% endif %}>{{ ws.name }}</option>
+              {% endfor %}
+              <option value="">Start blank — configure its own keys later</option>
+            </select>
+            <p class="text-xs text-zinc-500 mt-1">
+              A blank company cannot send email until a Resend API key is added to its own settings.
+            </p>
+          </div>
+
+          <div class="grid sm:grid-cols-2 gap-4">
+            <div>
+              <label class="block text-xs font-semibold text-zinc-400 mb-1.5">
+                Admins <span class="font-normal text-zinc-500">— can invite and remove members</span>
+              </label>
+              <textarea id="prov-admins" rows="2" placeholder="admin@company.com, admin2@company.com"
+                        class="wvvy-input resize-none"></textarea>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-zinc-400 mb-1.5">
+                Members <span class="font-normal text-zinc-500">— full CRM access</span>
+              </label>
+              <textarea id="prov-members" rows="2" placeholder="user@company.com&#10;user2@company.com"
+                        class="wvvy-input resize-none"></textarea>
+            </div>
+          </div>
+
+          <div class="flex items-center justify-between pt-1">
+            <p class="text-xs" style="color:var(--text-tertiary)">
+              Everyone listed is invited automatically and gets access on their next Google sign-in.
+            </p>
+            <button id="prov-submit" onclick="provisionCompany()" class="wvvy-btn-primary">Create Company</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Existing companies -->
+      <div class="wvvy-card overflow-hidden">
+        <div class="px-6 py-4" style="border-bottom:1px solid var(--border-subtle)">
+          <h2 class="wvvy-section-label" style="font-size:0.75rem;font-weight:700">All Companies</h2>
+        </div>
+        <div class="px-6 py-2">
+          {% for ws in all_workspaces %}
+          <div class="flex items-center justify-between py-3"
+               {% if not forloop.last %}style="border-bottom:1px solid var(--border-subtle)"{% endif %}>
+            <div>
+              <div class="text-sm font-semibold" style="color:var(--text-primary)">
+                {{ ws.name }}{% if ws.pk == workspace.pk %}<span class="ml-2 text-xs text-cyan-400">active</span>{% endif %}
+              </div>
+              <div class="text-xs" style="color:var(--text-tertiary)">{{ ws.owner.email }}</div>
+            </div>
+            <form method="post" action="/workspaces/switch/">
+              {% csrf_token %}
+              <input type="hidden" name="workspace_id" value="{{ ws.pk }}">
+              <button type="submit" class="text-xs font-semibold hover:opacity-80 transition"
+                      style="color:var(--cyan)">Switch to</button>
+            </form>
+          </div>
+          {% endfor %}
+        </div>
       </div>
     </div>
     {% endif %}
@@ -845,6 +934,39 @@
       document.querySelectorAll('.industry-chip.bg-white')
     ).map(b => b.dataset.industry);
     return payload;
+  }
+
+  function provisionCompany() {
+    const btn  = document.getElementById('prov-submit');
+    const name = document.getElementById('prov-name').value.trim();
+    const owner = document.getElementById('prov-owner').value.trim();
+    if (!name)  { showToast('Company name is required', true); return; }
+    if (!owner) { showToast('Owner email is required', true); return; }
+
+    btn.disabled = true;
+    btn.textContent = 'Creating…';
+    fetch('/api/workspaces/provision/', {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrf() },
+      body:    JSON.stringify({
+        name:               name,
+        owner_email:        owner,
+        admin_emails:       document.getElementById('prov-admins').value,
+        member_emails:      document.getElementById('prov-members').value,
+        copy_settings_from: document.getElementById('prov-copy-from').value,
+      }),
+    })
+      .then(r => r.json().then(d => ({ ok: r.ok, d })))
+      .then(({ ok, d }) => {
+        if (!ok) throw new Error(d.error || 'Could not create the company');
+        showToast(`${d.name} created`);
+        setTimeout(() => location.reload(), 900);
+      })
+      .catch(e => {
+        showToast(e.message, true);
+        btn.disabled = false;
+        btn.textContent = 'Create Company';
+      });
   }
 
   function uploadLogo(input) {

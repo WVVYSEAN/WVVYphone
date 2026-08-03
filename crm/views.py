@@ -27,7 +27,14 @@ from .models import (STAGE_META, HEAT_META, CALL_OUTCOME_CHOICES, Contact, Compa
                      OutreachAttachment, EmailTemplateAttachment, TaskJob, SavedFilter)
 
 MASTER_EMAIL   = django_settings.MASTER_EMAIL
+MASTER_EMAILS  = django_settings.MASTER_EMAILS
 INBOUND_DOMAIN = 'nareosa.resend.app'
+
+
+def _is_master(user_or_email):
+    """True for MASTER_EMAIL and any address listed in MASTER_EMAILS."""
+    email = getattr(user_or_email, 'email', user_or_email) or ''
+    return email.lower() in MASTER_EMAILS
 
 
 def _api_login_required(view_func):
@@ -44,7 +51,7 @@ def _api_login_required(view_func):
 
 def _get_workspace(request):
     """Resolve the active workspace. Returns (workspace, membership) or (None, None)."""
-    is_master = (request.user.email == MASTER_EMAIL)
+    is_master = _is_master(request.user)
     ws_id = request.session.get('active_workspace_id')
 
     if not ws_id:
@@ -103,7 +110,7 @@ def _api_workspace_required(view_func):
 
 
 def _is_admin(request, membership):
-    return request.user.email == MASTER_EMAIL or (membership and membership.role in ('owner', 'admin'))
+    return _is_master(request.user) or (membership and membership.role in ('owner', 'admin'))
 
 
 # ── Auth views ─────────────────────────────────────────────────────────────────
@@ -189,7 +196,7 @@ def google_callback(request):
             request.session['login_error'] = 'Could not retrieve your email from Google.'
             return redirect('/auth/login/')
 
-        if email.lower() != MASTER_EMAIL.lower() and \
+        if not _is_master(email) and \
                 not InvitedEmail.objects.filter(email__iexact=email).exists():
             request.session['login_error'] = "You haven't been invited to access this app."
             return redirect('/auth/login/')
@@ -211,7 +218,7 @@ def google_callback(request):
         login(request, user, backend='django.contrib.auth.backends.ModelBackend')
 
         # Set active workspace
-        if user.email == MASTER_EMAIL:
+        if _is_master(user):
             if not request.session.get('active_workspace_id'):
                 ws = Workspace.objects.filter(owner=user).first()
                 if ws:
@@ -253,7 +260,7 @@ def logout_view(request):
 
 @login_required
 def workspace_select(request):
-    is_master = (request.user.email == MASTER_EMAIL)
+    is_master = _is_master(request.user)
     if is_master:
         workspaces = Workspace.objects.all().order_by('name').select_related('owner').annotate(
             member_count=Count('memberships')
@@ -287,7 +294,7 @@ def workspace_switch(request):
     except (Workspace.DoesNotExist, TypeError, ValueError):
         return JsonResponse({'error': 'Workspace not found'}, status=404)
 
-    is_master = (request.user.email == MASTER_EMAIL)
+    is_master = _is_master(request.user)
     if not is_master and not WorkspaceMembership.objects.filter(workspace=ws, user=request.user).exists():
         return JsonResponse({'error': 'Not a member of this workspace'}, status=403)
 
@@ -305,7 +312,14 @@ def _add_workspace_members(ws, emails, role):
     """Ensure each email is in InvitedEmail and has a WorkspaceMembership for ws."""
     User = get_user_model()
     for email in emails:
-        InvitedEmail.objects.get_or_create(email=email)
+        invite, _ = InvitedEmail.objects.get_or_create(email=email)
+        # Point the invite at this workspace so that a first-time login creates
+        # the membership — google_callback only does that when the invite
+        # record carries a workspace.
+        if invite.workspace_id is None:
+            invite.workspace = ws
+            invite.role = role
+            invite.save(update_fields=['workspace', 'role'])
         user_qs = User.objects.filter(username=email)
         if user_qs.exists():
             mem, created = WorkspaceMembership.objects.get_or_create(
@@ -316,7 +330,6 @@ def _add_workspace_members(ws, emails, role):
                 mem.save(update_fields=['role'])
 
 
-@login_required
 def _logo_to_dataurl(file_obj, max_px=256):
     from PIL import Image
     img = Image.open(file_obj)
@@ -329,49 +342,134 @@ def _logo_to_dataurl(file_obj, max_px=256):
     return f'data:image/png;base64,{b64}'
 
 
+def _clone_workspace_settings(source_ws, target_ws):
+    """
+    Copy a source workspace's HeatSettings and email template library onto a
+    newly provisioned workspace so it launches with working API keys, outreach
+    copy and AI config instead of blank defaults.
+    """
+    source_cfg = HeatSettings.get_for_workspace(source_ws)
+    skip = {'id', 'workspace'}
+    values = {f.name: getattr(source_cfg, f.name)
+              for f in HeatSettings._meta.fields if f.name not in skip}
+    HeatSettings.objects.update_or_create(workspace=target_ws, defaults=values)
+
+    for tpl in source_ws.email_templates.all():
+        EmailTemplate.objects.create(
+            workspace=target_ws, name=tpl.name, subject=tpl.subject,
+            body=tpl.body, is_default=tpl.is_default,
+        )
+
+
+def _provision_workspace(*, actor, name, owner_email, admin_emails=(),
+                         member_emails=(), logo=None, copy_settings_from=None):
+    """
+    Create a workspace with its owner, team and configuration.
+
+    Shared by the /workspaces/create/ page and the Settings provisioning panel.
+    Raises ValueError for invalid input. Returns the new Workspace.
+    """
+    name = (name or '').strip()
+    owner_email = (owner_email or '').strip().lower()
+    if not name:
+        raise ValueError('Company name is required')
+    if not owner_email or '@' not in owner_email:
+        raise ValueError('Owner email is required')
+    if Workspace.objects.filter(name__iexact=name).exists():
+        raise ValueError(f'A company named "{name}" already exists')
+
+    User = get_user_model()
+    owner, _ = User.objects.get_or_create(
+        username=owner_email, defaults={'email': owner_email}
+    )
+    InvitedEmail.objects.get_or_create(email=owner_email)
+
+    ws = Workspace.objects.create(
+        name=name, owner=owner,
+        logo=_logo_to_dataurl(logo) if logo else '',
+    )
+    WorkspaceMembership.objects.get_or_create(
+        workspace=ws, user=owner, defaults={'role': 'owner'}
+    )
+
+    # Always add the provisioning master as owner-level member too
+    if not _is_master(owner_email):
+        WorkspaceMembership.objects.get_or_create(
+            workspace=ws, user=actor, defaults={'role': 'owner'}
+        )
+
+    if copy_settings_from is not None:
+        _clone_workspace_settings(copy_settings_from, ws)
+    else:
+        HeatSettings.objects.get_or_create(workspace=ws)
+
+    _add_workspace_members(ws, admin_emails, 'admin')
+    _add_workspace_members(ws, member_emails, 'member')
+    return ws
+
+
+def _resolve_copy_source(raw_id):
+    """Map a submitted 'copy settings from' workspace id to a Workspace or None."""
+    if not raw_id:
+        return None
+    try:
+        return Workspace.objects.get(pk=int(raw_id))
+    except (Workspace.DoesNotExist, TypeError, ValueError):
+        return None
+
+
+@login_required
 def workspace_create(request):
-    if request.user.email != MASTER_EMAIL:
+    if not _is_master(request.user):
         raise Http404
 
+    workspaces = Workspace.objects.order_by('name')
+
     if request.method == 'POST':
-        name         = request.POST.get('name', '').strip()
-        logo         = request.FILES.get('logo')
-        owner_email  = request.POST.get('owner_email', '').strip().lower()
-        admin_emails = _parse_emails(request.POST.get('admin_emails', ''))
-        member_emails = _parse_emails(request.POST.get('member_emails', ''))
-
-        if not name:
-            return render(request, 'crm/workspace_create.html', {'error': 'Name is required'})
-        if not owner_email or '@' not in owner_email:
-            return render(request, 'crm/workspace_create.html', {'error': 'Owner email is required'})
-
-        # Get or create the owner user
-        User  = get_user_model()
-        owner, _ = User.objects.get_or_create(
-            username=owner_email, defaults={'email': owner_email}
-        )
-        InvitedEmail.objects.get_or_create(email=owner_email)
-
-        ws = Workspace.objects.create(
-            name=name, owner=owner,
-            logo=_logo_to_dataurl(logo) if logo else '',
-        )
-        WorkspaceMembership.objects.create(workspace=ws, user=owner, role='owner')
-
-        # Always add master as owner-level member too
-        if owner_email != MASTER_EMAIL:
-            WorkspaceMembership.objects.get_or_create(
-                workspace=ws, user=request.user, defaults={'role': 'owner'}
+        try:
+            ws = _provision_workspace(
+                actor=request.user,
+                name=request.POST.get('name', ''),
+                owner_email=request.POST.get('owner_email', ''),
+                admin_emails=_parse_emails(request.POST.get('admin_emails', '')),
+                member_emails=_parse_emails(request.POST.get('member_emails', '')),
+                logo=request.FILES.get('logo'),
+                copy_settings_from=_resolve_copy_source(request.POST.get('copy_settings_from')),
             )
-
-        HeatSettings.objects.create(workspace=ws)
-        _add_workspace_members(ws, admin_emails, 'admin')
-        _add_workspace_members(ws, member_emails, 'member')
+        except ValueError as e:
+            return render(request, 'crm/workspace_create.html',
+                          {'error': str(e), 'workspaces': workspaces})
 
         request.session['active_workspace_id'] = ws.pk
         return redirect('dashboard')
 
-    return render(request, 'crm/workspace_create.html')
+    return render(request, 'crm/workspace_create.html', {'workspaces': workspaces})
+
+
+@_api_login_required
+@require_POST
+def workspace_provision(request):
+    """JSON provisioning endpoint backing the Settings → Companies panel."""
+    if not _is_master(request.user):
+        return JsonResponse({'error': 'Insufficient permissions'}, status=403)
+
+    data = json.loads(request.body)
+    try:
+        ws = _provision_workspace(
+            actor=request.user,
+            name=data.get('name', ''),
+            owner_email=data.get('owner_email', ''),
+            admin_emails=_parse_emails(data.get('admin_emails', '')),
+            member_emails=_parse_emails(data.get('member_emails', '')),
+            copy_settings_from=_resolve_copy_source(data.get('copy_settings_from')),
+        )
+    except ValueError as e:
+        return JsonResponse({'error': str(e)}, status=400)
+    except Exception:
+        logger.exception('workspace_provision failed')
+        return JsonResponse({'error': 'Could not create the company'}, status=500)
+
+    return JsonResponse({'ok': True, 'id': ws.pk, 'name': ws.name})
 
 
 @_api_workspace_required
@@ -400,7 +498,7 @@ def workspace_delete(request, pk):
     except Workspace.DoesNotExist:
         raise Http404
 
-    is_master = (request.user.email == MASTER_EMAIL)
+    is_master = _is_master(request.user)
     if not is_master and ws.owner != request.user:
         return JsonResponse({'error': 'Only the workspace owner can delete it'}, status=403)
 
@@ -572,7 +670,7 @@ def reject_ai_draft(request, pk, workspace, membership):
 
 @login_required
 def master_panel(request):
-    if request.user.email != MASTER_EMAIL:
+    if not _is_master(request.user):
         raise Http404
 
     from .models import AICallLog
@@ -1234,7 +1332,7 @@ def settings_view(request, workspace, membership):
         'membership':         membership,
         'members':            members,
         'is_admin':           _is_admin(request, membership),
-        'is_owner':           (membership and membership.role == 'owner') or request.user.email == MASTER_EMAIL,
+        'is_owner':           (membership and membership.role == 'owner') or _is_master(request.user),
         'db_label':           db_label,
         'settings_pk':        settings.pk,
         'email_templates':      templates,
@@ -1250,13 +1348,15 @@ def settings_view(request, workspace, membership):
             .values('id', 'status', 'phase', 'emails_total', 'emails_sent', 'emails_skipped')
             .first()
         ),
+        'all_workspaces':     (Workspace.objects.order_by('name').select_related('owner')
+                               if _is_master(request.user) else []),
         'nav_items':          [
             {'id': 'leads',     'label': 'Leads'},
             {'id': 'email',     'label': 'Email'},
             {'id': 'outreach',  'label': 'Outreach'},
             {'id': 'workspace', 'label': 'Workspace'},
             {'id': 'team',      'label': 'Team'},
-        ] + ([{'id': 'wvvy', 'label': 'WVVY Only'}] if request.user.email == MASTER_EMAIL else []),
+        ] + ([{'id': 'wvvy', 'label': 'WVVY Only'}] if _is_master(request.user) else []),
     })
 
 

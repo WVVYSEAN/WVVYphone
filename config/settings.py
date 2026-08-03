@@ -142,6 +142,14 @@ MEDIA_ROOT = BASE_DIR / 'media'
 
 MASTER_EMAIL = os.environ.get('MASTER_EMAIL', '')
 
+# Additional emails granted the same master rights as MASTER_EMAIL.
+# Comma-separated; MASTER_EMAIL is always included and stays the primary account.
+MASTER_EMAILS = [
+    e.strip().lower()
+    for e in ([MASTER_EMAIL] + os.environ.get('MASTER_EMAILS', '').split(','))
+    if e.strip()
+]
+
 GOOGLE_LOGIN_CLIENT_ID     = os.environ.get('GOOGLE_LOGIN_CLIENT_ID', '')
 GOOGLE_LOGIN_CLIENT_SECRET = os.environ.get('GOOGLE_LOGIN_CLIENT_SECRET', '')
 

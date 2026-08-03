@@ -52,6 +52,7 @@ python manage.py runserver
 | `DEBUG` | No | Set to `true` for local dev (default: `false`) |
 | `SITE_URL` | Yes | Full origin of the deployed app, e.g. `https://yourapp.up.railway.app` — used for Google OAuth redirect URI |
 | `MASTER_EMAIL` | Yes | Email address with implicit admin rights across all workspaces |
+| `MASTER_EMAILS` | No | Comma-separated extra addresses granted the same master rights as `MASTER_EMAIL` |
 | `GOOGLE_LOGIN_CLIENT_ID` | Yes | Google OAuth client ID |
 | `GOOGLE_LOGIN_CLIENT_SECRET` | Yes | Google OAuth client secret |
 | `DATABASE_URL` | Yes (prod) | PostgreSQL connection URL — injected automatically when a Railway Postgres service is linked |
@@ -76,6 +77,8 @@ web: python manage.py migrate --noinput && python manage.py collectstatic --noin
 ## Key concepts
 
 **Workspaces** — all CRM data is scoped to a workspace. Users belong to workspaces with roles (`owner`, `admin`, `member`). The active workspace is tracked in the session.
+
+**Provisioning a company** — master accounts get a "Provision a New Company" panel under Settings → WVVY Only. Enter a name, owner email, and optional admins/members, then choose an existing company to copy configuration from — this clones the Resend API key, from-address, reply domain, outreach copy, AI settings, scoring thresholds, and email templates so the new company can send email immediately. Choosing "Start blank" leaves it to configure its own keys. Everyone listed is invited automatically and gains access on their next Google sign-in.
 
 **Lead import flow** — user fills in the Advanced Search form → Apify runs the LinkedIn scrape → webhook fires on completion → contacts are imported (phone required), emails are validated through ZeroBounce (invalid emails are stripped; only `valid` emails get outreach), all tracked by a `TaskJob` record with a live progress bar in the UI.
 

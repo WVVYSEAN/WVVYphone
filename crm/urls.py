@@ -57,6 +57,7 @@ urlpatterns = [
     path('api/workspace/invite/',                     views.workspace_invite,        name='workspace_invite'),
     path('api/workspace/remove-member/',              views.workspace_remove_member, name='workspace_remove_member'),
     path('api/workspace/logo/',                       views.workspace_update_logo,   name='workspace_update_logo'),
+    path('api/workspaces/provision/',                 views.workspace_provision,     name='workspace_provision'),
 
 
     # Drip campaign

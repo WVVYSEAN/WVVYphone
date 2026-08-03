@@ -6,7 +6,7 @@ def workspace_context(request):
         return {}
     from .models import Workspace
     ws_id = request.session.get('active_workspace_id')
-    is_master = (request.user.email == django_settings.MASTER_EMAIL)
+    is_master = (request.user.email or '').lower() in django_settings.MASTER_EMAILS
     if not ws_id:
         return {'active_workspace': None, 'is_master': is_master}
     try:

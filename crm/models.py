@@ -1665,6 +1665,7 @@ class ManualImport(models.Model):
     skipped_dupe     = models.IntegerField(default=0)
     skipped_email    = models.IntegerField(default=0)
     skipped_no_name  = models.IntegerField(default=0)
+    skipped_phone    = models.IntegerField(default=0)
 
     created_at   = models.DateTimeField(auto_now_add=True)
     completed_at = models.DateTimeField(null=True, blank=True)
@@ -1690,6 +1691,7 @@ class ManualImport(models.Model):
             'skipped_dupe':    self.skipped_dupe,
             'skipped_email':   self.skipped_email,
             'skipped_no_name': self.skipped_no_name,
+            'skipped_phone':   self.skipped_phone,
             'completed_at':    self.completed_at.isoformat() if self.completed_at else None,
         }
 

@@ -371,7 +371,7 @@ class ApifyImportLandsInHopperTests(TestCase):
     def test_imported_leads_wait_in_the_hopper_unstarted(self):
         send = self._import([
             {'firstName': 'Ann', 'lastName': 'Lee', 'email': 'ann@co.com',
-             'organizationName': 'Co', 'position': 'CEO'},
+             'organizationName': 'Co', 'phone': '+14155552671', 'position': 'CEO'},
         ])
 
         send.assert_not_called()
@@ -380,7 +380,7 @@ class ApifyImportLandsInHopperTests(TestCase):
         self.assertFalse(contact.sequence_started)
 
     def test_job_finishes_without_an_emailing_phase(self):
-        self._import([{'fullName': 'Ann Lee', 'email': 'ann@co.com', 'organizationName': 'Co'}])
+        self._import([{'fullName': 'Ann Lee', 'email': 'ann@co.com', 'organizationName': 'Co', 'phone': '+14155552671'}])
 
         self.job.refresh_from_db()
         self.assertEqual(self.job.status, 'succeeded')
@@ -390,7 +390,7 @@ class ApifyImportLandsInHopperTests(TestCase):
     def test_service_notice_rows_are_not_imported(self):
         self._import([
             {'fullName': 'Industry filter is not currently working. Use SIC Codes as replacement'},
-            {'fullName': 'Real Person', 'email': 'real@co.com', 'organizationName': 'Co'},
+            {'fullName': 'Real Person', 'email': 'real@co.com', 'organizationName': 'Co', 'phone': '+14155552671'},
         ])
 
         self.assertEqual(Contact.objects.count(), 1)
@@ -401,9 +401,9 @@ class ApifyImportLandsInHopperTests(TestCase):
         self.search.save()
 
         self._import([
-            {'fullName': 'Match', 'email': 'm@co.com', 'organizationName': 'Co',
+            {'fullName': 'Match', 'email': 'm@co.com', 'organizationName': 'Co', 'phone': '+14155552671',
              'organizationIndustry': 'Real Estate Agents and Brokers'},
-            {'fullName': 'Miss', 'email': 'x@co.com', 'organizationName': 'Co',
+            {'fullName': 'Miss', 'email': 'x@co.com', 'organizationName': 'Co', 'phone': '+14155552671',
              'organizationIndustry': 'Software Development'},
         ])
 
@@ -419,7 +419,7 @@ class ApifyImportLandsInHopperTests(TestCase):
         self.run.save(update_fields=['contact_list'])
 
         self._import([
-            {'fullName': 'Ann Lee', 'email': 'ann@co.com', 'organizationName': 'Co'},
+            {'fullName': 'Ann Lee', 'email': 'ann@co.com', 'organizationName': 'Co', 'phone': '+14155552671'},
         ])
 
         self.assertEqual(list(contact_list.contacts.values_list('name', flat=True)), ['Ann Lee'])
@@ -435,7 +435,7 @@ class ApifyImportLandsInHopperTests(TestCase):
         self.run.save(update_fields=['contact_list'])
 
         self._import([
-            {'fullName': 'Ann Lee', 'email': 'ann@co.com', 'organizationName': 'Co'},
+            {'fullName': 'Ann Lee', 'email': 'ann@co.com', 'organizationName': 'Co', 'phone': '+14155552671'},
         ])
 
         self.assertIn(existing, contact_list.contacts.all())
@@ -451,7 +451,7 @@ class ApifyImportLandsInHopperTests(TestCase):
         self.run.save(update_fields=['contact_list'])
 
         self._import([
-            {'fullName': 'Ann Lee', 'email': 'ann@co.com', 'organizationName': 'Co'},
+            {'fullName': 'Ann Lee', 'email': 'ann@co.com', 'organizationName': 'Co', 'phone': '+14155552671'},
         ])
 
         self.assertIn(existing, contact_list.contacts.all())
@@ -468,7 +468,7 @@ class ApifyImportLandsInHopperTests(TestCase):
         self.run.save(update_fields=['contact_list'])
 
         self._import([
-            {'fullName': 'Ann Lee', 'organizationName': 'Co'},
+            {'fullName': 'Ann Lee', 'organizationName': 'Co', 'phone': '+14155552671'},
         ])
 
         self.assertIn(existing, contact_list.contacts.all())
@@ -486,8 +486,8 @@ class ApifyImportLandsInHopperTests(TestCase):
         self.run.save(update_fields=['contact_list'])
 
         self._import([
-            {'fullName': 'New Lead', 'email': 'new@co.com', 'organizationName': 'Co'},
-            {'fullName': 'Existing', 'email': 'existing@co.com', 'organizationName': 'Co'},
+            {'fullName': 'New Lead', 'email': 'new@co.com', 'organizationName': 'Co', 'phone': '+14155552671'},
+            {'fullName': 'Existing', 'email': 'existing@co.com', 'organizationName': 'Co', 'phone': '+14155552671'},
         ])
 
         self.assertIn(existing, contact_list.contacts.all())

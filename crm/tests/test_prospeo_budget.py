@@ -65,7 +65,7 @@ class AllowanceTests(TestCase):
         self.assertEqual(data['max_contacts'], 5)
         self.assertFalse(data['estimated'])
         data = prospeo.availability('unknown-key')
-        self.assertEqual(data['max_contacts'], 300)
+        self.assertEqual(data['max_contacts'], 29)
         self.assertTrue(data['estimated'])
 
 

@@ -68,6 +68,7 @@ def preview_import(workspace,user,args):
     if len(set(mapping.values()))!=len(mapping): raise ValueError('Map each contact field only once.')
     if 'email' not in mapping.values() or not set(mapping.values())&{'name','first_name','last_name'}:
         raise ValueError('Map Email and Name (or First/Last name).')
+    if 'phone' not in mapping.values(): raise ValueError('Map Phone; contacts without phone numbers are skipped.')
     if not args['import_name'].strip(): raise ValueError('Name this import.')
     if args['queue_mode'] not in ('join','skip'): raise ValueError('Choose join or skip for queue_mode.')
     body=obj.rows[1:] if args['has_header'] else obj.rows

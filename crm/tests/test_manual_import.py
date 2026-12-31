@@ -224,6 +224,17 @@ class ImportTaskTests(TestCase):
 
     def _record(self, text=SAMPLE, queue_mode='join', mapping=None, has_header=True,
                 campaign=None):
+        # Existing email/queue scenarios also supply the required phone column.
+        import csv
+        rows = list(csv.reader(io.StringIO(text)))
+        width = max(map(len, rows), default=0)
+        for n, row in enumerate(rows):
+            row.extend([''] * (width - len(row)))
+            row.append('Phone' if has_header and n == 0 else '+14155552671')
+        buf = io.StringIO()
+        csv.writer(buf).writerows(rows)
+        text = buf.getvalue()
+        mapping = {**(mapping or {'0': 'name', '1': 'email', '2': 'company', '3': 'role'}), str(width): 'phone'}
         return ManualImport.objects.create(
             workspace  = self.ws,
             user       = self.user,
@@ -610,7 +621,7 @@ class EndpointTests(TestCase):
 
     def _start(self, pk, **overrides):
         payload = {
-            'mapping': {'0': 'name', '1': 'email'},
+            'mapping': {'0': 'name', '1': 'email', '2': 'phone'},
             'queue_mode': 'join',
             'campaign_id': self.campaign.pk,
             'import_name': 'September PE List',
@@ -674,7 +685,7 @@ class EndpointTests(TestCase):
         self.assertEqual(record.queue_mode, 'skip')
         self.assertEqual(record.campaign, self.campaign)
         self.assertEqual(record.contact_list, contact_list)
-        self.assertEqual(record.mapping, {'0': 'name', '1': 'email'})
+        self.assertEqual(record.mapping, {'0': 'name', '1': 'email', '2': 'phone'})
 
     def test_another_workspaces_list_cannot_be_assigned(self):
         other, _ = _workspace('other-list')
@@ -823,8 +834,8 @@ class RenderTests(TestCase):
             workspace=self.ws,
             user=self.user,
             filename='leads.csv',
-            upload=_csv('Name,Email\nDana Reed,dana@acme.com\n'),
-            mapping={'0': 'name', '1': 'email'},
+            upload=_csv('Name,Email,Phone\nDana Reed,dana@acme.com,+14155552671\n'),
+            mapping={'0': 'name', '1': 'email', '2': 'phone'},
         )
 
         def validator(email):

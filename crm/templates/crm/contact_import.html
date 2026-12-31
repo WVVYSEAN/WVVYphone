@@ -22,7 +22,7 @@
       <div>
         <h2 class="text-sm font-bold text-zinc-300 uppercase tracking-wide">Upload a list</h2>
         <p class="text-xs text-zinc-500 mt-1">
-          Upload a list, match its columns to CRM fields, choose a campaign, and queue the contacts for sending.
+          Map a Phone column along with Name and Email. Only contacts with phone numbers are imported; rows without one are skipped. Uploaded phone numbers are not automatically verified.
         </p>
       </div>
       <button type="button" id="ml-reset" onclick="mlReset()"
@@ -346,6 +346,7 @@
       [job.skipped_dupe, 'already in the CRM'],
       [job.skipped_email, 'undeliverable'],
       [job.skipped_no_name, 'no name'],
+      [job.skipped_phone, 'no phone number'],
     ].filter(([count]) => count > 0)
       .map(([count, label]) => `${count.toLocaleString()} ${label}`)
       .join(' · ');

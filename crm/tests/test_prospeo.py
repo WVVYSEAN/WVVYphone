@@ -37,6 +37,7 @@ def _enriched(pid):
         'person': {'person_id': pid, 'first_name': f'P{i}', 'last_name': 'Smith', 'full_name': f'P{i} Smith',
                    'current_job_title': 'CEO', 'linkedin_url': f'https://linkedin.com/in/p{i}',
                    'location': {'city': 'Austin', 'state': 'Texas', 'country': 'United States'},
+                   'mobile': {'status': 'VERIFIED', 'revealed': True, 'mobile': '+14155552671'},
                    'email': {'status': 'VERIFIED', 'email': f'P{i}@co{i}.com'}},
         'company': {'name': f'Co{i}', 'domain': f'co{i}.com', 'industry': 'Software Development'},
     }
@@ -379,7 +380,8 @@ class ProspeoServiceTests(TestCase):
         matched, requested = prospeo.bulk_enrich('key', ['pp1', 'pp2'])
         body = post.call_args.kwargs['json']
         self.assertTrue(body['only_verified_email'])
-        self.assertFalse(body['enrich_mobile'])
+        self.assertTrue(body['enrich_mobile'])
+        self.assertTrue(body['only_verified_mobile'])
         self.assertEqual(body['data'][1], {'identifier': 'pp2', 'person_id': 'pp2'})
         self.assertEqual((len(matched), requested), (1, 2))
 

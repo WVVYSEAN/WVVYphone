@@ -21,6 +21,7 @@ import logging
 
 import requests
 from django.conf import settings
+from crm.services.phones import has_phone
 from django.utils import timezone
 
 logger = logging.getLogger(__name__)
@@ -208,6 +209,9 @@ def run_apify_import(run_pk, job_pk):
                 found += 1
 
                 kwargs, name, email, company = _parse_item_to_contact_kwargs(item, workspace)
+                if not has_phone(kwargs.get('phone')):
+                    filtered += 1
+                    continue
                 if not name:
                     filtered += 1
                     continue
@@ -343,12 +347,12 @@ def run_apify_import(run_pk, job_pk):
 def run_prospeo_import(job_pk, form, count, person_ids=None, campaign_pk=None, list_pk=None):
     """
     Find `count` Prospeo leads (or the given `person_ids`), reveal their
-    verified emails, validate with ZeroBounce and create them in the hopper.
+    verified mobiles and emails, validate email with ZeroBounce, and create them in the hopper.
 
     Like every import, nothing is sent here — leads wait in the hopper until
     someone presses "Start Sequence".
 
-    Search pages cost 1 Prospeo credit each and revealed emails 1 credit each,
+    Search pages cost 1 Prospeo credit each and verified mobile reveals 10 credits each,
     so people already in the workspace (by prospeo_id) are skipped before
     enrichment. The requested count includes skipped candidates; replacements
     are never fetched to reach a successful-import target.
@@ -433,7 +437,7 @@ def run_prospeo_import(job_pk, form, count, person_ids=None, campaign_pk=None, l
             for result in matches:
                 kwargs = prospeo.contact_kwargs(result)
                 email  = kwargs['email']
-                if not kwargs['name'] or not email:
+                if not kwargs['name'] or not email or not has_phone(kwargs.get('phone')):
                     filtered += 1
                     continue
                 if email in existing_contacts:
@@ -877,18 +881,22 @@ def run_manual_import(import_pk, *, rows_override=None):
         skip_queue = record.queue_mode == 'skip'
         now        = timezone.now()
 
-        seen = imported = dupes = bad_email = no_name = 0
+        seen = imported = dupes = bad_email = no_name = no_phone = 0
         unverifiable = 0
 
         def publish_progress():
             ManualImport.objects.filter(pk=import_pk).update(
                 rows_seen=seen, imported=imported, skipped_dupe=dupes,
-                skipped_email=bad_email, skipped_no_name=no_name,
+                skipped_email=bad_email, skipped_no_name=no_name, skipped_phone=no_phone,
             )
 
         for row in body:
             seen += 1
             fields = tabular.apply_mapping(row, mapping)
+            if not has_phone((fields.get('phone') or '')[:50]):
+                no_phone += 1
+                publish_progress()
+                continue
 
             name  = (fields.get('name') or '').strip()
             email = (fields.get('email') or '').strip().lower()
@@ -960,7 +968,7 @@ def run_manual_import(import_pk, *, rows_override=None):
 
         ManualImport.objects.filter(pk=import_pk).update(
             status='done', rows_seen=seen, imported=imported, skipped_dupe=dupes,
-            skipped_email=bad_email, skipped_no_name=no_name,
+            skipped_email=bad_email, skipped_no_name=no_name, skipped_phone=no_phone,
             completed_at=timezone.now(),
         )
         logger.info('Manual import %s: %s contacts queued for workspace %s (%s)',

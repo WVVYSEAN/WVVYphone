@@ -8,7 +8,7 @@ Prospeo lead search + enrichment.
                    industry and technology filter values must match
                    Prospeo's own strings exactly, so the UI picks them from here.
   bulk_enrich()  — POST /bulk-enrich-person, up to 50 people per call.
-                   1 credit per email found; nothing charged on no match.
+                   10 credits per verified mobile found, including email; no charge on no match.
 
 Raw `requests`, no SDK — same style as services/resend.py.
 """
@@ -561,7 +561,8 @@ def _enrich_one(token, pid):
     try:
         data = _post(token, 'enrich-person', {
             'only_verified_email': True,
-            'enrich_mobile': False,
+            'enrich_mobile': True,
+            'only_verified_mobile': True,
             'data': {'person_id': pid},
         }, patient=True)
     except ProspeoError as exc:
@@ -573,7 +574,7 @@ def _enrich_one(token, pid):
 
 def bulk_enrich(token, person_ids):
     """
-    Reveal verified emails for up to 50 Prospeo person ids (background use —
+    Reveal verified mobiles and emails for up to 50 Prospeo person ids (background use —
     waits out rate limits). Returns (matched, requested) — matched is a list
     of {person, company} dicts.
     """
@@ -586,7 +587,8 @@ def bulk_enrich(token, person_ids):
         try:
             data = _post(token, 'bulk-enrich-person', {
                 'only_verified_email': True,
-                'enrich_mobile': False,
+                'enrich_mobile': True,
+                'only_verified_mobile': True,
                 'data': [{'identifier': pid, 'person_id': pid} for pid in ids],
             }, patient=True)
             return data.get('matched') or [], len(ids)
@@ -641,9 +643,12 @@ def availability(token):
     plan_limit = {'FREE': 50, 'STARTER': 2000, 'GROWTH': 5000, 'PRO': 500000}.get(account['current_plan'])
     remaining = daily['remaining']
     ceiling = remaining if remaining is not None else plan_limit
-    maximum = min(account['remaining_credits'], MAX_PAGES * PER_PAGE)
+    # Verified mobile enrichment costs 10 credits; search pages cost extra.
+    maximum = min(account['remaining_credits'] // 10, MAX_PAGES * PER_PAGE)
     if ceiling is not None:
         maximum = min(maximum, ceiling)
+    while maximum and maximum * 10 + (maximum + PER_PAGE - 1) // PER_PAGE > account['remaining_credits']:
+        maximum -= 1
     return {**account, **daily, 'max_contacts': maximum, 'estimated': remaining is None}
 
 
@@ -655,6 +660,13 @@ def contact_kwargs(result):
     email   = person.get('email') or {}
     if isinstance(email, str):
         email = {'email': email}
+    mobile = person.get('mobile') or {}
+    # Never treat an unverified provider number as a verified mobile.
+    phone = ''
+    if isinstance(mobile, dict) and mobile.get('status') == 'VERIFIED' and mobile.get('revealed') is True:
+        candidate = mobile.get('mobile')
+        if isinstance(candidate, str) and '*' not in candidate:
+            phone = candidate
     name = (person.get('full_name') or
             f"{person.get('first_name') or ''} {person.get('last_name') or ''}").strip()
     location = ', '.join(filter(None, [
@@ -666,6 +678,7 @@ def contact_kwargs(result):
         name           = name[:200],
         email          = (email.get('email') or '').strip().lower()[:254],
         email_status   = (email.get('status') or '')[:100],
+        phone          = phone.strip()[:50],
         role           = (person.get('current_job_title') or '').strip()[:200],
         company        = (company.get('name') or '').strip()[:200],
         company_domain = (company.get('domain') or '').strip()[:200],

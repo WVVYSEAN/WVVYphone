@@ -292,12 +292,12 @@ class AssistantTests(TestCase):
 
     def spreadsheet(self):
         from django.core.files.uploadedfile import SimpleUploadedFile
-        response=self.client.post('/api/assistant/upload/',{'file':SimpleUploadedFile('leads.csv',b'Name,Email,Company\nNew Person,new@example.com,Example\nNew Person,new@example.com,Example')})
+        response=self.client.post('/api/assistant/upload/',{'file':SimpleUploadedFile('leads.csv',b'Name,Email,Company,Phone\nNew Person,new@example.com,Example,+14155552671\nNew Person,new@example.com,Example,+14155552671')})
         self.assertEqual(response.status_code,200)
         return response.json()
 
     def import_args(self,attachment):
-        return dict(attachment_id=attachment['id'],mapping={'0':'name','1':'email','2':'company'},has_header=True,import_name='Reviewed upload',queue_mode='join')
+        return dict(attachment_id=attachment['id'],mapping={'0':'name','1':'email','2':'company','3':'phone'},has_header=True,import_name='Reviewed upload',queue_mode='join')
 
     def test_uploaded_rows_are_original_scoped_and_import_once(self):
         upload=self.spreadsheet();args=self.import_args(upload)
@@ -312,6 +312,12 @@ class AssistantTests(TestCase):
         self.assertEqual(Contact.objects.filter(workspace=self.ws,email='new@example.com').count(),1)
         contact=Contact.objects.get(workspace=self.ws,email='new@example.com')
         self.assertFalse(contact.sequence_started)
+
+    def test_assistant_import_requires_phone_mapping(self):
+        args = self.import_args(self.spreadsheet())
+        args['mapping'].pop('3')
+        with self.assertRaisesRegex(ValueError, 'Phone'):
+            tools.preview(self.ws, self.user, 'import_file', args)
 
     def test_xlsx_is_parsed_and_bad_mapping_rejected(self):
         from io import BytesIO

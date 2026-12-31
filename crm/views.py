@@ -4197,6 +4197,8 @@ def api_manual_import_start(request, pk, workspace, membership):
             'Point at least one column at Name (or First/Last name).'}, status=400)
     if 'email' not in mapping.values():
         return JsonResponse({'error': 'Point one column at Email.'}, status=400)
+    if 'phone' not in mapping.values():
+        return JsonResponse({'error': 'Point one column at Phone. Contacts without a phone number are skipped.'}, status=400)
 
     import_name = (payload.get('import_name') or '').strip()
     if not import_name:
@@ -4234,12 +4236,12 @@ def api_manual_import_start(request, pk, workspace, membership):
     record.status      = 'importing'
     record.error      = ''
     record.rows_seen  = record.imported = 0
-    record.skipped_dupe = record.skipped_email = record.skipped_no_name = 0
+    record.skipped_dupe = record.skipped_email = record.skipped_no_name = record.skipped_phone = 0
     record.save(update_fields=[
         'mapping', 'import_name', 'queue_mode', 'campaign', 'contact_list',
         'status', 'error',
         'rows_seen', 'imported', 'skipped_dupe', 'skipped_email',
-        'skipped_no_name',
+        'skipped_no_name', 'skipped_phone',
     ])
 
     threading.Thread(target=run_manual_import, args=(record.pk,), daemon=True).start()

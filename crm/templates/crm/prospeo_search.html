@@ -138,7 +138,7 @@
     <div class="flex items-start justify-between mb-4">
       <div>
         <h2 class="text-base font-bold text-white">Import Settings</h2>
-        <p class="text-xs text-zinc-500 mt-1">Choose an optional campaign and list. Leads go to the Hopper and aren't emailed until you press Start Sequence.</p>
+        <p class="text-xs text-zinc-500 mt-1">Only contacts with verified mobile numbers are imported (10 credits each, plus search credits). Choose an optional campaign and list. Leads go to the Hopper and aren't emailed until you press Start Sequence.</p>
       </div>
       <button onclick="closeCampaignModal()" class="text-zinc-600 hover:text-white transition ml-4 mt-0.5">
         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -695,7 +695,7 @@
       return;
     }
     bar.style.width = '15%';
-    label.textContent = 'Finding contacts and their emails…';
+    label.textContent = 'Finding contacts with verified mobile numbers…';
     detail.textContent = `${counts} · this can take several minutes; you can leave this page and come back`;
   }
 

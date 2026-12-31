@@ -80,7 +80,7 @@ class ImportGuardTests(TestCase):
 
     def _rows(self, n):
         return [{'fullName': f'Lead {i}', 'email': f'lead{i}@co.com',
-                 'organizationName': 'Co'} for i in range(n)]
+                 'organizationName': 'Co', 'phone': '+14155552671'} for i in range(n)]
 
     def test_import_refuses_to_start_without_credits(self):
         from crm import tasks

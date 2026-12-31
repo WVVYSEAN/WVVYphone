@@ -1,0 +1,43 @@
+{% extends 'crm/base.html' %}
+
+{% block title %}Lists — WVVYReach{% endblock %}
+
+{% block content %}
+<main class="max-w-5xl mx-auto px-4 sm:px-6 py-8">
+  <div class="flex items-start justify-between gap-6 mb-6 flex-wrap">
+    <div>
+      <h1 class="text-2xl font-bold" style="color:var(--text-primary)">Lists</h1>
+      <p class="text-sm mt-1" style="color:var(--text-tertiary)">Organize contacts into reusable lists.</p>
+    </div>
+    <form method="post" class="flex items-start gap-2 flex-wrap">
+      {% csrf_token %}
+      <div>
+        <label class="sr-only" for="list-name">List name</label>
+        <input id="list-name" name="name" type="text" maxlength="200" required
+               placeholder="New list name"
+               class="text-sm border rounded-lg px-3 py-2 bg-transparent outline-none"
+               style="border-color:var(--border-default);color:var(--text-primary)">
+        {% if error %}<p class="text-xs text-red-400 mt-1">{{ error }}</p>{% endif %}
+      </div>
+      <button type="submit" class="wvvy-btn-primary">+ New List</button>
+    </form>
+  </div>
+
+  <div class="wvvy-card overflow-hidden">
+    {% if contact_lists %}
+    <div class="divide-y" style="border-color:var(--border-subtle)">
+      {% for list in contact_lists %}
+      <a href="{% url 'contact_list_detail' list.pk %}" class="px-5 py-4 flex items-center justify-between gap-4 wvvy-tr-hover" style="text-decoration:none">
+        <span class="font-semibold" style="color:var(--text-primary)">{{ list.name }}</span>
+        <span class="text-sm" style="color:var(--text-tertiary)">{{ list.contact_count }} contact{{ list.contact_count|pluralize }}</span>
+      </a>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="px-6 py-16 text-center">
+      <p class="text-sm" style="color:var(--text-tertiary)">No lists yet.</p>
+    </div>
+    {% endif %}
+  </div>
+</main>
+{% endblock %}

@@ -1,0 +1,10 @@
+<section class="cole-card" aria-labelledby="company-news-title" {% if company.pk %}data-company-news="{% url 'company_news' company.pk %}"{% endif %}>
+  <div class="cole-row cole-between"><h2 id="company-news-title">News</h2><span class="cole-chip">Last 30 days</span></div>
+  {% csrf_token %}
+  <p class="cole-meta" style="margin-top:12px">Search news articles and press releases for {{ company_name }}.</p>
+  <p data-news-status class="cole-meta" role="status">{% if company.pk %}Load recent coverage for {{ company_name }} when you need it.{% else %}Save the company profile to load recent coverage.{% endif %}</p>
+  {% if company.pk %}<button type="button" class="cole-secondary" data-news-load style="margin:16px 0">Search news</button>{% endif %}
+  <div data-news-articles></div>
+  <button type="button" class="cole-outline" data-news-more hidden style="margin-top:16px">Show more news</button>
+  <p class="cole-meta" style="margin-top:20px">Web search powered by OpenAI. Read the linked sources to verify details.</p>
+</section>

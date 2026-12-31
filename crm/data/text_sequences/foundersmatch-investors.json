@@ -1,0 +1,64 @@
+{
+  "campaign": {
+    "name": "FoundersMatch — Investors",
+    "note": "Angle: vetted, build-ready founders matched to their thesis."
+  },
+  "emails": [
+    {
+      "label": "01-a · track A · day 0 — thesis match",
+      "subject": "Deal flow that matches your thesis",
+      "step": 1,
+      "track": "A",
+      "delay_days": 0,
+      "text": "Hi {{first_name}},\n\nMost decks you see were never a fit. FoundersMatch only surfaces vetted founders matched to your thesis.\n\nOpen to a quick look at what's matching your criteria?\n\nAndy"
+    },
+    {
+      "label": "01-b · track B · day 0 — early access",
+      "subject": "First look at vetted founders",
+      "step": 1,
+      "track": "B",
+      "delay_days": 0,
+      "text": "Hi {{first_name}},\n\nThe best deals get done before they hit inboxes. FoundersMatch gives a small group of investors early access to vetted founders, filtered by thesis.\n\nWant in before we open wide?\n\nAndy"
+    },
+    {
+      "label": "01-c · track C · day 0 — efficiency",
+      "subject": "Stop sifting. Start matching.",
+      "step": 1,
+      "track": "C",
+      "delay_days": 0,
+      "text": "Hi {{first_name}},\n\nIf your deal flow is 90% noise, the problem is matching, not volume. Set your thesis criteria, we do the sifting, you only see vetted fits.\n\n10 minutes to show you?\n\nAndy"
+    },
+    {
+      "label": "02-a · track A · day 3 — follow-up 1",
+      "subject": "Re: Deal flow that matches your thesis",
+      "step": 2,
+      "track": "A",
+      "delay_days": 3,
+      "text": "Hi {{first_name}},\n\nFollowing up in case this got buried. Happy to send over a sample of founders currently matching your thesis so you can judge the quality yourself.\n\nWant me to pull a few?\n\nAndy"
+    },
+    {
+      "label": "02-b · track B · day 3 — follow-up 1",
+      "subject": "Re: First look at vetted founders",
+      "step": 2,
+      "track": "B",
+      "delay_days": 3,
+      "text": "Hi {{first_name}},\n\nFollowing up in case this got buried. Happy to send over a sample of founders currently matching your thesis so you can judge the quality yourself.\n\nWant me to pull a few?\n\nAndy"
+    },
+    {
+      "label": "02-c · track C · day 3 — follow-up 1",
+      "subject": "Re: Stop sifting. Start matching.",
+      "step": 2,
+      "track": "C",
+      "delay_days": 3,
+      "text": "Hi {{first_name}},\n\nFollowing up in case this got buried. Happy to send over a sample of founders currently matching your thesis so you can judge the quality yourself.\n\nWant me to pull a few?\n\nAndy"
+    },
+    {
+      "label": "03 · all tracks · day 10 — breakup",
+      "subject": "Closing the loop",
+      "step": 3,
+      "track": "",
+      "delay_days": 7,
+      "text": "Hi {{first_name}},\n\nLast note from me. We're keeping the investor side small for now, so if thesis-matched deal flow ever sounds useful, just reply and I'll hold you a spot.\n\nEither way, good hunting.\n\nAndy"
+    }
+  ]
+}

@@ -1,0 +1,70 @@
+{% extends 'crm/base.html' %}
+{% load humanize static %}
+{% block title %}{{ company_name }} &middot; Company profile{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'crm/company-activity.css' %}"><style>.company-profile .cole-grid>*{min-width:0}.company-profile input,.company-profile textarea{width:100%}.company-profile input[type=checkbox]{width:auto}.company-profile .cole-details dd{overflow-wrap:anywhere}.company-profile .errorlist{color:#b42318;font-size:13px}.company-profile .cole-row.cole-between{gap:12px}</style>{% endblock %}
+{% block content %}
+<main class="cole-page company-profile">
+
+
+  <a class="cole-meta" href="{% url 'companies' %}" style="display:inline-block;margin-bottom:20px">Back to companies</a>
+  <header class="cole-card cole-page-heading"><div><span class="cole-chip">Company profile</span><h1 style="margin-top:14px">{{ company_name }}</h1><p>{{ company.industry|default:'Company overview' }}{% if company.hq_location %} &middot; {{ company.hq_location }}{% endif %}</p></div><a class="cole-secondary" href="{% url 'company_detail' %}?name={{ company_key|urlencode }}">{{ employee_count|intcomma }} employee{{ employee_count|pluralize }} in CRM</a></header>
+  <div class="cole-grid"><div class="cole-stack">
+    <section class="cole-card" aria-labelledby="company-activity"><div class="cole-row cole-between"><h2 id="company-activity">Activity</h2><span class="cole-chip">{{ activity_page.paginator.count|intcomma }} update{{ activity_page.paginator.count|pluralize }}</span></div><p class="cole-muted" style="margin-top:10px">Company updates, conversations, and research in one place.</p><a class="cole-outline" style="display:inline-flex;margin-top:16px" href="{% url 'company_activity' %}?name={{ company_key|urlencode }}&type=acquisitions">Acquisitions ({{ acquisition_count }})</a>
+      <details style="margin:20px 0" {% if activity_form.errors %}open{% endif %}><summary class="cole-outline" style="display:inline-block;cursor:pointer">Add activity</summary><form method="post" class="cole-stack" style="margin-top:20px">{% csrf_token %}<input type="hidden" name="action" value="activity">{{ activity_form.non_field_errors }}{% for field in activity_form %}<div class="cole-field">{{ field.label_tag }}{{ field }}{{ field.errors }}</div>{% endfor %}<button class="cole-secondary">Save activity</button></form></details>
+      {% if activity_form.errors %}<p class="cole-error" role="alert">Open Add activity to review the highlighted fields.</p>{% endif %}
+      {% include 'crm/_company_activity_entries.html' %}
+      {% if activity_page.has_other_pages %}<a class="cole-secondary" href="{% url 'company_activity' %}?name={{ company_key|urlencode }}" style="display:inline-flex;margin-top:20px">Show More</a>{% endif %}
+    </section>
+    <section class="cole-card"><div class="cole-row cole-between" style="flex-wrap:wrap"><h2>Employees</h2><a class="cole-meta" href="{% url 'company_detail' %}?name={{ company_key|urlencode }}">View all {{ employee_count|intcomma }} employee{{ employee_count|pluralize }} &rarr;</a></div><div style="margin-top:20px">{% for employee in employees %}<a href="{% url 'contact_detail' employee.pk %}" style="display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 0;border-top:1px solid #eae2dd"><div style="min-width:0"><strong>{{ employee.name }}</strong><p class="cole-muted">{{ employee.role|default:'Role not added' }}</p>{% if employee.email %}<p class="cole-meta" style="overflow-wrap:anywhere">{{ employee.email }}</p>{% endif %}</div><span aria-hidden="true" style="flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;min-width:48px;height:36px;padding:0 14px;border-radius:999px;background:#ff8a3d;color:#141414;font-size:24px;line-height:1">&rarr;</span></a>{% empty %}<p class="cole-muted">Contacts with this company name will appear here.</p>{% endfor %}</div></section>
+    <section class="cole-card"><h2>Notes</h2>
+      <form method="post" class="cole-stack" style="margin-top:20px">{% csrf_token %}<input type="hidden" name="action" value="profile">{{ profile_form.non_field_errors }}
+        <div class="cole-field"><label for="{{ profile_form.notes.id_for_label }}" class="sr-only">Notes</label>{{ profile_form.notes }}{{ profile_form.notes.errors }}</div>
+        <button class="cole-secondary" style="align-self:flex-start">Save notes</button>
+        <details {% if profile_form.errors %}open{% endif %}>
+          <summary class="cole-meta" style="cursor:pointer">Advanced Details</summary>
+          <div class="cole-stack" style="margin-top:20px">{% for field in profile_form %}{% if field.name != 'notes' %}<div class="cole-field">{{ field.label_tag }}{{ field }}{{ field.errors }}</div>{% endif %}{% endfor %}<button class="cole-secondary">Save company details</button></div>
+<div class="cole-stack" style="margin-top:20px">{% if company.gleif_data.advanced_enrichment.facts %}<h3>Research sources</h3>{% for fact in company.gleif_data.advanced_enrichment.facts %}<div><strong>{{ fact.field }}</strong>: {{ fact.value }}{% if fact.currency %} {{ fact.currency }}{% endif %}<p class="cole-meta">{{ fact.quote }}</p><a href="{{ fact.source_url }}" target="_blank" rel="noopener noreferrer">Official source ?</a></div>{% endfor %}{% endif %}</div>
+        </details>
+      </form>
+    </section>
+    {% include 'crm/_company_news.html' %}
+    {% include 'crm/_company_form_d.html' %}
+  </div><aside class="cole-stack">
+    <section class="cole-card"><h2>Contact information</h2><dl class="cole-details"><dt>Website</dt><dd>{% if website_url %}<a href="{{ website_url }}" target="_blank" rel="noopener noreferrer">{{ company.website }}</a>{% else %}Not added{% endif %}</dd><dt>Email</dt><dd>{% if company.email %}<a href="mailto:{{ company.email }}">{{ company.email }}</a>{% else %}Not added{% endif %}</dd><dt>Phone</dt><dd>{{ company.phone|default:'Not added' }}</dd><dt>Headquarters</dt><dd>{{ company.hq_location|default:'Not added' }}</dd><dt>Company size</dt><dd>{{ company.size|default:'Not added' }}</dd></dl></section>
+    <section class="cole-card"><h2>Financial overview</h2><p class="cole-meta">Amounts retain their recorded currency. Unknown values are not zero. AUM measures assets managed; revenue is annual income.</p><dl class="cole-details"><dt>Company valuation</dt><dd>{% if company.valuation != None %}{{ company.valuation_currency }} {{ company.valuation|floatformat:0|intcomma }}{% if company.valuation_estimated %} (Estimated){% endif %}<p class="cole-meta">As of {{ company.valuation_as_of|date:"M j, Y" }} {% if company.valuation_source %}&middot; <a href="{{ company.valuation_source }}" target="_blank" rel="noopener noreferrer">Source</a>{% endif %}</p>{% else %}Unknown{% endif %}</dd><dt>Assets under management</dt><dd>{% if company.aum != None %}{{ company.aum_currency }} {{ company.aum|floatformat:0|intcomma }}{% if company.aum_estimated %} (Estimated){% endif %}<p class="cole-meta">As of {{ company.aum_as_of|date:"M j, Y" }} {% if company.aum_source %}&middot; <a href="{{ company.aum_source }}" target="_blank" rel="noopener noreferrer">Source</a>{% endif %}</p>{% else %}Unknown{% endif %}</dd><dt>Annual revenue</dt><dd>{% if company.annual_revenue != None %}{{ company.annual_revenue_currency }} {{ company.annual_revenue|floatformat:0|intcomma }}{% if company.annual_revenue_estimated %} (Estimated){% endif %}<p class="cole-meta">As of {{ company.annual_revenue_as_of|date:"M j, Y" }} {% if company.annual_revenue_source %}&middot; <a href="{{ company.annual_revenue_source }}" target="_blank" rel="noopener noreferrer">Source</a>{% endif %}</p>{% else %}Unknown{% endif %}</dd></dl><p class="cole-meta">Use Edit company details and notes below to add financial data.</p></section>
+    {% include 'crm/_company_gleif.html' %}
+    <script defer src="{% static 'crm/company-news.js' %}"></script>
+    <section class="cole-card" id="sec-edgar"><div class="cole-row cole-between" style="flex-wrap:wrap"><h2>SEC EDGAR</h2><span class="cole-chip">{% if company.sec_sync_enabled and company.sec_verified_at %}{% if company.sec_last_error %}Needs attention{% elif company.sec_last_synced_at %}Connected{% else %}Awaiting first sync{% endif %}{% elif company.sec_verified_at %}Paused{% else %}Not connected{% endif %}</span></div>
+      {% if company.sec_cik %}<p style="margin-top:14px">CIK: <strong>{{ company.sec_cik }}</strong></p>{% endif %}
+      {% if company.sec_legal_name %}<p class="cole-muted" style="margin-top:10px">Matched entity: {{ company.sec_legal_name }}</p>{% endif %}
+      {% if company.sec_sync_enabled %}<p class="cole-meta" style="margin-top:12px">Acquisition analysis: {{ analysis_count }} filings checked{% if analysis_pending %}, {{ analysis_pending }} awaiting analysis{% endif %}.</p>{% if analysis_errors %}<p class="cole-error">Some filings need another analysis attempt. Existing results are preserved.</p>{% endif %}{% endif %}{% if company.sec_last_synced_at %}<p class="cole-meta" style="margin-top:10px">Last successful sync: {{ company.sec_last_synced_at|date:'M j, Y, g:i a' }}</p>{% endif %}
+      {% if company.sec_sync_enabled %}<p class="cole-meta" style="margin-top:10px">Checks daily for offering notices, holdings reports, ownership filings, and company reports. Entries link to the original filing; individual fund entities require their own match.</p>{% else %}<p class="cole-muted" style="margin-top:12px">Save a CIK in company details, review the SEC legal entity, and confirm the match to connect filing activity.</p>{% endif %}
+      {% if edgar_error %}<p class="cole-error" role="alert">{{ edgar_error }}</p>{% elif company.sec_last_error %}<p class="cole-error" role="alert">{{ company.sec_last_error }}</p>{% endif %}
+      {% if is_workspace_admin and company.sec_cik %}
+        {% if edgar_candidate %}<div style="padding:16px;margin-top:16px;background:#f6f1ee;border-radius:16px"><h3>Review the company match</h3><p style="margin-top:10px"><strong>{{ edgar_candidate.name }}</strong></p><p class="cole-meta">{{ edgar_candidate.addresses.business.city }} {{ edgar_candidate.addresses.business.stateOrCountry }} &middot; CIK {{ company.sec_cik }}</p><p class="cole-meta" style="margin-top:10px">Confirm the legal entity. A manager and its individual funds may have different CIKs.</p><form method="post" class="cole-stack" style="margin-top:16px">{% csrf_token %}<input type="hidden" name="action" value="edgar_connect"><input type="hidden" name="reviewed_cik" value="{{ company.sec_cik }}"><input type="hidden" name="reviewed_name" value="{{ edgar_candidate.name }}"><label class="cole-row"><input type="checkbox" name="confirm_match" value="yes" required style="width:auto">This is the correct legal entity</label><button class="cole-secondary">Connect and import filings</button></form></div>
+        {% elif company.sec_sync_enabled %}<div class="cole-row" style="margin-top:16px;flex-wrap:wrap"><form method="post">{% csrf_token %}<input type="hidden" name="action" value="edgar_sync"><button class="cole-secondary">Sync now</button></form><form method="post">{% csrf_token %}<input type="hidden" name="action" value="edgar_pause"><button class="cole-outline">Pause sync</button></form></div>
+        {% else %}<form method="post" style="margin-top:16px">{% csrf_token %}<input type="hidden" name="action" value="edgar_lookup"><button class="cole-secondary">Review SEC match</button></form>{% endif %}
+      {% endif %}
+    </section>
+
+    <section class="cole-card" aria-labelledby="company-socials">
+      <h2 id="company-socials">Socials</h2>
+      <form method="post" action="{% url 'social_start' %}" style="margin-top:16px">
+        {% csrf_token %}
+        <input type="hidden" name="kind" value="company">
+        <input type="hidden" name="name" value="{{ company_name }}">
+        <button class="cole-outline">Find Socials</button>
+        <p class="cole-meta" style="margin-top:12px">Scan public company websites for LinkedIn, Instagram and Facebook. Review suggestions before saving.</p>
+      </form>
+      <a class="cole-meta" style="display:inline-block;margin-top:12px" href="{% url 'social_history' %}">View recent social scans</a>
+      {% if company.linkedin or company.instagram or company.facebook %}
+      <div class="cole-row" style="flex-wrap:wrap;gap:16px;margin-top:16px">
+        {% if company.linkedin %}<a href="{{ company.linkedin }}" target="_blank" rel="noopener noreferrer">LinkedIn</a>{% endif %}
+        {% if company.instagram %}<a href="{{ company.instagram }}" target="_blank" rel="noopener noreferrer">Instagram</a>{% endif %}
+        {% if company.facebook %}<a href="{{ company.facebook }}" target="_blank" rel="noopener noreferrer">Facebook</a>{% endif %}
+      </div>
+      {% endif %}
+    </section>
+  </aside></div>
+</main>
+{% endblock %}

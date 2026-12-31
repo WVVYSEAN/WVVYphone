@@ -1,0 +1,64 @@
+{
+  "campaign": {
+    "name": "FoundersMatch — Founders",
+    "note": "Angle: completely free, no gatekeepers, idea to funding."
+  },
+  "emails": [
+    {
+      "label": "01-a · track A · day 0 — direct",
+      "subject": "Your idea, funded. Free.",
+      "step": 1,
+      "track": "A",
+      "delay_days": 0,
+      "text": "Hi {{first_name}},\n\nFounders spend months chasing intros. FoundersMatch skips that. Post your idea, get matched with investors actively looking for it. Free for founders, no gatekeepers.\n\nWant an invite?\n\nAndy"
+    },
+    {
+      "label": "01-b · track B · day 0 — curiosity",
+      "subject": "What's sitting in your notes app?",
+      "step": 1,
+      "track": "B",
+      "delay_days": 0,
+      "text": "Hi {{first_name}},\n\nThat idea you keep coming back to? It deserves more than a notes app. FoundersMatch connects you with vetted investors whose thesis fits what you're building. Free for founders, forever.\n\nWorth 5 minutes?\n\nAndy"
+    },
+    {
+      "label": "01-c · track C · day 0 — social proof",
+      "subject": "Founders are getting funded here",
+      "step": 1,
+      "track": "C",
+      "delay_days": 0,
+      "text": "Hi {{first_name}},\n\nFounders joined our beta with nothing but an idea and left with real investor conversations. Now we're opening up, free for every founder.\n\nCan I send you an invite?\n\nAndy"
+    },
+    {
+      "label": "02-a · track A · day 3 — follow-up 1",
+      "subject": "Re: Your idea, funded. Free.",
+      "step": 2,
+      "track": "A",
+      "delay_days": 3,
+      "text": "Hi {{first_name}},\n\nQuick nudge on this. Joining takes a few minutes and costs nothing, and your idea starts matching with investors right away.\n\nShould I send the link?\n\nAndy"
+    },
+    {
+      "label": "02-b · track B · day 3 — follow-up 1",
+      "subject": "Re: What's sitting in your notes app?",
+      "step": 2,
+      "track": "B",
+      "delay_days": 3,
+      "text": "Hi {{first_name}},\n\nQuick nudge on this. Joining takes a few minutes and costs nothing, and your idea starts matching with investors right away.\n\nShould I send the link?\n\nAndy"
+    },
+    {
+      "label": "02-c · track C · day 3 — follow-up 1",
+      "subject": "Re: Founders are getting funded here",
+      "step": 2,
+      "track": "C",
+      "delay_days": 3,
+      "text": "Hi {{first_name}},\n\nQuick nudge on this. Joining takes a few minutes and costs nothing, and your idea starts matching with investors right away.\n\nShould I send the link?\n\nAndy"
+    },
+    {
+      "label": "03 · all tracks · day 10 — breakup",
+      "subject": "Last one from me",
+      "step": 3,
+      "track": "",
+      "delay_days": 7,
+      "text": "Hi {{first_name}},\n\nI'll leave you be after this. If the timing's ever right for that idea of yours, FoundersMatch will be here, and it'll still be free.\n\nGood luck building.\n\nAndy"
+    }
+  ]
+}

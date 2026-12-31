@@ -1,0 +1,21 @@
+<section class="cole-card" aria-label="Schedule import">
+  <h2>3. When should we import?</h2>
+  <form id="schedule-form" class="cole-stack">
+    <div class="cole-field"><label for="schedule-name">Search name</label><input id="schedule-name" maxlength="200" required placeholder="US marketing directors"></div>
+    <div class="cole-field"><label for="schedule-type">Import schedule</label><select id="schedule-type"><option value="once">One time</option><option value="recurring">Recurring</option></select></div>
+    <div class="cole-field" id="schedule-frequency-wrap" hidden><label for="schedule-frequency">Repeat</label><select id="schedule-frequency">
+      <option value="1d">Daily</option><option value="2d">Every other day</option><option value="3d">Every third day</option><option value="4d">Every 4th day</option><option value="5d">Every 5th day</option><option value="6d">Every 6th day</option><option value="7d">Once a week</option><option value="14d">Every other week</option><option value="monthly">Once a month</option>
+    </select></div>
+    <div class="cole-field"><label for="schedule-start">First import date and time</label><input id="schedule-start" type="datetime-local" required></div>
+    <div class="cole-field"><label for="schedule-zone">Timezone</label><input id="schedule-zone" value="America/Chicago" required placeholder="America/Chicago"></div>
+    <p class="cole-meta">Monthly imports use the same day, or the last day of shorter months. Daylight-saving gaps shift forward; repeated times run once.</p>
+    <div class="cole-field"><label for="schedule-count">Contacts per import (including skips)</label><select id="schedule-count">
+      <option value="max" selected>Max</option>{% for n in import_sizes %}<option value="{{ n }}">{{ n }}</option>{% endfor %}<option value="all">ALL</option>
+    </select></div>
+    <div class="cole-field"><label for="schedule-campaign">Campaign</label><select id="schedule-campaign"><option value="">No campaign</option>{% for camp in campaigns %}<option value="{{ camp.id }}">{{ camp.name }}</option>{% endfor %}</select></div>
+    <div class="cole-field"><label for="schedule-list">List</label><select id="schedule-list"><option value="">No list</option>{% for list in contact_lists %}<option value="{{ list.id }}">{{ list.name }}</option>{% endfor %}</select></div>
+    <p class="cole-muted">Each run uses the filters above and the allowance available at run time. Imported contacts wait in the Hopper; scheduling an import does not send email.</p>
+    <button id="schedule-save" type="submit" class="cole-primary">Save scheduled search</button>
+    <p id="schedule-feedback" role="status" class="cole-meta"></p>
+  </form>
+</section>

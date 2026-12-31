@@ -1,6 +1,6 @@
 {% extends 'crm/base.html' %}
 
-{% block title %}{{ stage_label }} {{ model_label }} — WVVYphone{% endblock %}
+{% block title %}{{ stage_label }} {{ model_label }} — WVVYReach{% endblock %}
 
 {% block content %}
 <style>
@@ -20,27 +20,66 @@
 <main class="max-w-7xl mx-auto px-6 py-8">
 
   <div class="flex items-center justify-between mb-6">
-    <div class="flex items-center gap-3">
+    <div class="flex items-center gap-3 flex-wrap">
       <span class="{{ badge_class }}" style="font-size:0.875rem">{{ stage_label }}</span>
       <h1 class="text-xl font-bold" style="color:var(--text-primary)">{{ model_label }}</h1>
       <span class="text-sm" style="color:var(--text-tertiary)">{{ count }} record{{ count|pluralize }}</span>
+      {% if hopper_stats %}
+      <button onclick="startCampaign()" class="wvvy-btn-primary"
+              style="padding:0.375rem 0.875rem;font-size:0.8125rem{% if not hopper_stats.total %};opacity:0.4;cursor:not-allowed{% endif %}"
+              {% if not hopper_stats.total %}disabled{% endif %}>
+        Start Campaign
+      </button>
+      <span class="text-xs" style="color:var(--text-tertiary)">
+        {% if hopper_stats.started %}{{ hopper_stats.started }} started · {% endif %}
+        {{ hopper_stats.waiting }} waiting to be started
+      </span>
+      {% endif %}
     </div>
     <button onclick="openAddModal()" class="wvvy-btn-primary">
       + Add {{ model_label|slice:":-1" }}
     </button>
   </div>
 
+  {% if hopper_stats %}
+  <p class="text-sm mb-6" style="color:var(--text-tertiary)">
+    Imported leads wait here and are never emailed on their own.
+    Start Campaign sends the first email
+    {% if hopper_stats.daily_cap %}to {{ hopper_stats.daily_cap }} of them right away, then {{ hopper_stats.daily_cap }} more each weekday{% else %}— but the daily send cap is 0, so set one in Settings first{% endif %}.
+  </p>
+  {% endif %}
+
   <div class="wvvy-card overflow-hidden">
     {% if records %}
     <div id="fb-list" class="px-4 py-3 flex flex-wrap gap-3 items-center min-h-[52px]" style="border-bottom:1px solid var(--border-subtle)"></div>
+    {% if model_type == 'contacts' %}
+    <div id="bulk-bar" class="items-center gap-3 px-4 py-2.5"
+         style="display:none;border-bottom:1px solid var(--border-subtle);background:rgba(244,63,94,0.06)">
+      <span id="bulk-count" class="text-sm font-medium" style="color:var(--text-primary)">0 selected</span>
+      <button onclick="openBulkDeleteModal()"
+              class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-semibold transition-opacity hover:opacity-90"
+              style="background:#f43f5e;color:#fff">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>
+        </svg>
+        Delete selected
+      </button>
+      <button onclick="clearSelection()" class="wvvy-btn-ghost" style="padding:0.375rem 0.75rem">Clear</button>
+    </div>
+    {% endif %}
     <div class="overflow-x-auto">
 
       {% if model_type == 'contacts' %}
       <table id="tbl-list" class="w-full text-sm whitespace-nowrap"
              data-init-table data-filter-bar="fb-list"
-             data-dropdown-cols="5,6,7,8" data-dropdown-labels="Industry,Source,Owner,Heat">
+             data-dropdown-cols="6,7,8,9,10" data-dropdown-labels="Industry,Source,Import,Owner,Heat">
         <thead>
           <tr class="text-left" style="background:var(--bg-card);border-bottom:1px solid var(--border-subtle)">
+            <th class="px-4 py-3" data-no-sort style="width:1%">
+              <input type="checkbox" id="select-all-cb" onclick="toggleSelectAll(this)"
+                     title="Select all visible"
+                     style="accent-color:var(--cyan);cursor:pointer;width:15px;height:15px;vertical-align:middle" />
+            </th>
             <th class="px-4 py-3 wvvy-section-label" style="font-size:0.6875rem">Name</th>
             <th class="px-4 py-3 wvvy-section-label" style="font-size:0.6875rem">Company</th>
             <th class="px-4 py-3 wvvy-section-label" style="font-size:0.6875rem">Role / Title</th>
@@ -48,6 +87,7 @@
             <th class="px-4 py-3 wvvy-section-label" style="font-size:0.6875rem">Location</th>
             <th class="px-4 py-3 wvvy-section-label" style="font-size:0.6875rem">Industry</th>
             <th class="px-4 py-3 wvvy-section-label" style="font-size:0.6875rem">Source</th>
+            <th class="px-4 py-3 wvvy-section-label" style="font-size:0.6875rem">Import</th>
             <th class="px-4 py-3 wvvy-section-label" style="font-size:0.6875rem">Owner</th>
             <th class="px-4 py-3 wvvy-section-label" style="font-size:0.6875rem">Heat</th>
           </tr>
@@ -55,8 +95,12 @@
         <tbody class="divide-y" style="border-color:var(--border-subtle)">
           {% for c in records %}
           <tr class="wvvy-tr-hover transition-colors{% if c.needs_attention %} needs-attention-row{% endif %}">
+            <td class="px-4 py-3" style="width:1%">
+              <input type="checkbox" class="row-cb" value="{{ c.pk }}" onclick="updateBulkBar()"
+                     style="accent-color:var(--cyan);cursor:pointer;width:15px;height:15px;vertical-align:middle" />
+            </td>
             <td class="px-4 py-3 font-medium">
-              <a href="/contact/{{ c.id }}/"
+              <a href="{% url 'contact_detail' c.pk %}"
                  style="color:var(--text-primary);font-weight:500;text-decoration:none;" class="hover:underline transition-colors" onmouseenter="this.style.color='var(--cyan)'" onmouseleave="this.style.color='var(--text-primary)'">
                 {{ c.name }}{% if c.needs_attention %} <span class="needs-attention-dot" title="Expressed interest — needs your attention"></span>{% endif %}
               </a>
@@ -67,8 +111,9 @@
             <td class="px-4 py-3" style="color:var(--text-tertiary)">{{ c.location|default:"—" }}</td>
             <td class="px-4 py-3" style="color:var(--text-tertiary)">{{ c.industry|default:"—" }}</td>
             <td class="px-4 py-3"><span class="wvvy-badge wvvy-badge-muted">{{ c.get_source_display|default:"—" }}</span></td>
+            <td class="px-4 py-3" style="color:var(--text-secondary)">{{ c.import_name|default:"—" }}</td>
             <td class="px-4 py-3" style="color:var(--text-secondary)">{{ c.relationship_owner|default:"—" }}</td>
-            <td class="px-4 py-3"><span class="inline-flex px-2 py-0.5 rounded-full text-xs font-semibold {{ c.heat_badge }}">{{ c.get_heat_display }}</span></td>
+            <td class="px-4 py-3" data-sort-value="{{ c.heat_sort_order }}"><span class="inline-flex px-2 py-0.5 rounded-full text-xs font-semibold {{ c.heat_badge }}">{{ c.get_heat_display }}</span></td>
           </tr>
           {% endfor %}
         </tbody>
@@ -96,7 +141,8 @@
           {% for co in records %}
           <tr class="wvvy-tr-hover transition-colors">
             <td class="px-4 py-3 font-medium">
-              <span style="color:var(--text-primary);font-weight:500;">{{ co.company_name }}</span>
+              <button onclick="openHistory({{ co.id }}, 'company')"
+                      style="color:var(--text-primary);font-weight:500;" class="hover:underline text-left transition-colors" onmouseenter="this.style.color='var(--cyan)'" onmouseleave="this.style.color='var(--text-primary)'">{{ co.company_name }}</button>
             </td>
             <td class="px-4 py-3">{% if co.website %}<a href="{{ co.website }}" target="_blank" style="color:var(--cyan);opacity:0.8;text-decoration:none" onmouseenter="this.style.opacity='1'" onmouseleave="this.style.opacity='0.8'">{{ co.website|cut:"https://"|cut:"http://" }}</a>{% else %}<span style="color:var(--text-tertiary)">—</span>{% endif %}</td>
             <td class="px-4 py-3" style="color:var(--text-secondary)">{{ co.industry|default:"—" }}</td>
@@ -106,7 +152,7 @@
             <td class="px-4 py-3" style="color:var(--text-tertiary)">{{ co.last_funding_date|default:"—" }}</td>
             <td class="px-4 py-3" style="color:var(--text-tertiary)">{{ co.hq_location|default:"—" }}</td>
             <td class="px-4 py-3 max-w-xs truncate" style="color:var(--text-tertiary)" title="{{ co.agency_relationships }}">{{ co.agency_relationships|default:"—" }}</td>
-            <td class="px-4 py-3"><span class="inline-flex px-2 py-0.5 rounded-full text-xs font-semibold {{ co.heat_badge }}">{{ co.get_heat_display }}</span></td>
+            <td class="px-4 py-3" data-sort-value="{{ co.heat_sort_order }}"><span class="inline-flex px-2 py-0.5 rounded-full text-xs font-semibold {{ co.heat_badge }}">{{ co.get_heat_display }}</span></td>
           </tr>
           {% endfor %}
         </tbody>
@@ -120,6 +166,8 @@
     </div>
     {% endif %}
   </div>
+
+  {% if hopper_stats %}{% include 'crm/_start_campaign.html' %}{% endif %}
 
 </main>
 
@@ -191,6 +239,15 @@
           <select name="stage"
                   class="wvvy-input">
             {% for val, label in stage_choices %}<option value="{{ val }}"{% if val == stage %} selected{% endif %}>{{ label }}</option>{% endfor %}
+          </select>
+        </div>
+        <div>
+          <label class="block text-xs font-semibold mb-1.5" style="color:var(--text-tertiary)">Campaign</label>
+          <select name="campaign_id" id="add-campaign-select" class="wvvy-input">
+            <option value="">No campaign — use default outreach</option>
+            {% for camp in active_campaigns %}
+            <option value="{{ camp.id }}"{% if camp.is_default %} selected{% endif %}>{{ camp.name }}{% if camp.is_default %} (Default){% endif %}</option>
+            {% endfor %}
           </select>
         </div>
         <div>
@@ -269,15 +326,54 @@
     </form>
   </div>
 </div>
+
+{% if model_type == 'contacts' %}
+<!-- Bulk Delete Confirmation Modal -->
+<div id="bulk-delete-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4">
+  <div class="absolute inset-0 bg-black/80 backdrop-blur-md" onclick="closeBulkDeleteModal()"></div>
+  <div class="relative wvvy-modal-panel w-full max-w-md">
+    <div class="px-6 py-5">
+      <h2 class="text-base font-bold" style="color:var(--text-primary)">
+        Delete <span id="bulk-delete-count">0</span> contact<span id="bulk-delete-plural">s</span>?
+      </h2>
+      <p class="text-sm mt-2" style="color:var(--text-tertiary)">
+        This permanently removes the selected contacts and all their history —
+        emails, touchpoints, drip queue, A/B sends, and logs. This cannot be undone.
+      </p>
+      <div class="flex items-center justify-end gap-3 pt-5">
+        <button onclick="closeBulkDeleteModal()" class="wvvy-btn-ghost">Cancel</button>
+        <button id="bulk-delete-confirm-btn" onclick="confirmBulkDelete()"
+                class="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold transition-opacity hover:opacity-90"
+                style="background:#f43f5e;color:#fff">Delete permanently</button>
+      </div>
+    </div>
+  </div>
+</div>
+{% endif %}
+
 {% endblock %}
 
 {% block extra_js %}
 <script>
   const MODEL_TYPE = '{{ model_type|slice:":-1" }}'; // 'contact' or 'company'
 
+  function _updateCampaignVisibility() {
+    const stageEl    = document.querySelector('#add-form [name="stage"]');
+    const campaignEl = document.getElementById('add-campaign-select');
+    if (!campaignEl) return;
+    const wrap = campaignEl.closest('div');
+    if (stageEl && stageEl.value !== 'cold_lead') {
+      wrap.style.display = 'none';
+    } else {
+      wrap.style.display = '';
+    }
+  }
+
   function openAddModal() {
     document.getElementById('add-modal').classList.remove('hidden');
     document.querySelector('#add-form [name="name"], #add-form [name="company_name"]')?.focus();
+    _updateCampaignVisibility();
+    document.querySelector('#add-form [name="stage"]')?.addEventListener('change', _updateCampaignVisibility);
   }
 
   function closeAddModal() {
@@ -316,4 +412,79 @@
     if (e.key === 'Escape') closeAddModal();
   });
 </script>
+
+{% if model_type == 'contacts' %}
+<script>
+  // ── Row selection + bulk delete ────────────────────────────────────────────
+  function _rowCbs()        { return Array.from(document.querySelectorAll('.row-cb')); }
+  function _visibleRowCbs() { return _rowCbs().filter(cb => cb.closest('tr')?.style.display !== 'none'); }
+
+  function toggleSelectAll(master) {
+    _visibleRowCbs().forEach(cb => { cb.checked = master.checked; });
+    updateBulkBar();
+  }
+
+  function clearSelection() {
+    _rowCbs().forEach(cb => { cb.checked = false; });
+    updateBulkBar();
+  }
+
+  function updateBulkBar() {
+    const checked = _rowCbs().filter(cb => cb.checked);
+    const bar     = document.getElementById('bulk-bar');
+    const countEl = document.getElementById('bulk-count');
+    if (bar)     bar.style.display = checked.length ? 'flex' : 'none';
+    if (countEl) countEl.textContent = `${checked.length} selected`;
+
+    // Reflect select-all state against the currently-visible rows.
+    const master = document.getElementById('select-all-cb');
+    if (master) {
+      const vis        = _visibleRowCbs();
+      const visChecked = vis.filter(cb => cb.checked).length;
+      master.checked       = vis.length > 0 && visChecked === vis.length;
+      master.indeterminate = visChecked > 0 && visChecked < vis.length;
+    }
+  }
+
+  function openBulkDeleteModal() {
+    const n = _rowCbs().filter(cb => cb.checked).length;
+    if (!n) return;
+    document.getElementById('bulk-delete-count').textContent  = n;
+    document.getElementById('bulk-delete-plural').textContent = n === 1 ? '' : 's';
+    document.getElementById('bulk-delete-modal').classList.remove('hidden');
+  }
+
+  function closeBulkDeleteModal() {
+    document.getElementById('bulk-delete-modal').classList.add('hidden');
+  }
+
+  function confirmBulkDelete() {
+    const ids = _rowCbs().filter(cb => cb.checked).map(cb => cb.value);
+    if (!ids.length) return;
+    const btn = document.getElementById('bulk-delete-confirm-btn');
+    btn.disabled = true; btn.textContent = 'Deleting…';
+    fetch('/api/contacts/bulk-delete/', {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrf() },
+      body:    JSON.stringify({ ids }),
+    })
+      .then(r => r.json())
+      .then(res => {
+        if (res.error) { showToast(res.error, true); return; }
+        showToast(`${res.deleted} contact${res.deleted === 1 ? '' : 's'} deleted`);
+        setTimeout(() => location.reload(), 700);
+      })
+      .catch(() => showToast('Failed to delete contacts', true))
+      .finally(() => { btn.disabled = false; btn.textContent = 'Delete permanently'; });
+  }
+
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    closeBulkDeleteModal();
+    if (typeof closeConnectDomainModal === 'function') closeConnectDomainModal();
+    if (typeof closeStartSequenceModal === 'function') closeStartSequenceModal();
+  });
+  document.addEventListener('DOMContentLoaded', updateBulkBar);
+</script>
+{% endif %}
 {% endblock %}

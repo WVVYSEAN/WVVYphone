@@ -1,0 +1,129 @@
+{% comment %}
+Start Campaign button, its two modals and their script. Included under the
+hopper table on both the dashboard and the Hopper stage page, so it has to
+stand on its own. Requires `hopper_stats` in the context.
+{% endcomment %}
+<div class="mt-8 flex flex-col items-center gap-3">
+  <button onclick="startCampaign()" id="start-campaign-btn"
+          class="w-full max-w-lg rounded-xl font-bold transition-opacity hover:opacity-90"
+          style="background:var(--green);color:#04150c;padding:1.125rem 2rem;font-size:1.25rem;
+                 box-shadow:0 0 24px rgba(52,211,153,0.25)
+                 {% if not hopper_stats.total %};opacity:0.4;cursor:not-allowed;box-shadow:none{% endif %}"
+          {% if not hopper_stats.total %}disabled{% endif %}>
+    Start Campaign
+  </button>
+  <p class="text-xs text-center" style="color:var(--text-tertiary)">
+    {% if not hopper_stats.total %}
+      Nothing in the hopper to send to yet.
+    {% elif hopper_stats.daily_cap %}
+      Emails {{ hopper_stats.batch }} of these {{ hopper_stats.total }} lead{{ hopper_stats.total|pluralize }} straight away,
+      then {{ hopper_stats.daily_cap }} more each weekday.
+    {% else %}
+      The daily send cap is 0, so nothing would go out — set it in Settings first.
+    {% endif %}
+  </p>
+</div>
+
+<!-- Shown instead of the confirmation while the workspace has no sending domain -->
+<div id="connect-domain-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4">
+  <div class="absolute inset-0 bg-black/80 backdrop-blur-md" onclick="closeConnectDomainModal()"></div>
+  <div class="relative wvvy-modal-panel w-full max-w-md">
+    <div class="px-6 py-5">
+      <h2 class="text-base font-bold" style="color:var(--text-primary)">
+        Connect domain name to proceed
+      </h2>
+      <p class="text-sm mt-2" style="color:var(--text-tertiary)">
+        Emails send from your own domain, and this workspace doesn't have one connected yet.
+        Once it's verified, this button starts the campaign for
+        {{ hopper_stats.total }} lead{{ hopper_stats.total|pluralize }}.
+      </p>
+      <div class="flex items-center justify-end gap-3 pt-5">
+        <button onclick="closeConnectDomainModal()" class="wvvy-btn-primary">Got it</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Start Campaign Confirmation Modal -->
+<div id="start-sequence-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4">
+  <div class="absolute inset-0 bg-black/80 backdrop-blur-md" onclick="closeStartSequenceModal()"></div>
+  <div class="relative wvvy-modal-panel w-full max-w-md">
+    <div class="px-6 py-5">
+      <h2 class="text-base font-bold" style="color:var(--text-primary)">
+        Start the campaign for {{ hopper_stats.total }} lead{{ hopper_stats.total|pluralize }}?
+      </h2>
+      {% if hopper_stats.daily_cap %}
+      <p class="text-sm mt-2" style="color:var(--text-tertiary)">
+        The first {{ hopper_stats.batch }} email{{ hopper_stats.batch|pluralize }} go out now, then
+        {{ hopper_stats.daily_cap }} more each weekday until the hopper is empty —
+        about {{ hopper_stats.weekdays }} weekday{{ hopper_stats.weekdays|pluralize }} in total.
+        Each lead moves to Cold Lead as its email sends.
+      </p>
+      {% else %}
+      <p class="text-sm mt-2" style="color:#f59e0b">
+        The daily send cap is 0, so nothing would go out. Set it in Settings first.
+      </p>
+      {% endif %}
+      {% if hopper_stats.started %}
+      <p class="text-sm mt-2" style="color:var(--text-tertiary)">
+        {{ hopper_stats.started }} of these {% if hopper_stats.started == 1 %}has{% else %}have{% endif %}
+        already been started and {% if hopper_stats.started == 1 %}is{% else %}are{% endif %} waiting their turn.
+      </p>
+      {% endif %}
+      <div class="flex items-center justify-end gap-3 pt-5">
+        <button onclick="closeStartSequenceModal()" class="wvvy-btn-ghost">Cancel</button>
+        <button id="start-sequence-confirm-btn" onclick="confirmStartSequence()"
+                class="wvvy-btn-primary">Start sending</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  const CAN_SEND = {{ hopper_stats.can_send|yesno:"true,false" }};
+
+  function startCampaign() {
+    if (!CAN_SEND) { openConnectDomainModal(); return; }
+    openStartSequenceModal();
+  }
+
+  function openConnectDomainModal() {
+    document.getElementById('connect-domain-modal')?.classList.remove('hidden');
+  }
+
+  function closeConnectDomainModal() {
+    document.getElementById('connect-domain-modal')?.classList.add('hidden');
+  }
+
+  function openStartSequenceModal() {
+    document.getElementById('start-sequence-modal')?.classList.remove('hidden');
+  }
+
+  function closeStartSequenceModal() {
+    document.getElementById('start-sequence-modal')?.classList.add('hidden');
+  }
+
+  function confirmStartSequence() {
+    const btn = document.getElementById('start-sequence-confirm-btn');
+    btn.disabled = true; btn.textContent = 'Starting…';
+    fetch('/api/hopper/start-sequence/', {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrf() },
+    })
+      .then(r => r.json().then(res => ({ ok: r.ok, res })))
+      .then(({ ok, res }) => {
+        if (!ok) { showToast(res.error || 'Could not start the campaign', true); return; }
+        showToast(`Campaign started for ${res.queued} lead${res.queued === 1 ? '' : 's'} — sending the first ${res.batch} now`);
+        closeStartSequenceModal();
+        setTimeout(() => location.reload(), 1500);
+      })
+      .catch(() => showToast('Could not start the campaign', true))
+      .finally(() => { btn.disabled = false; btn.textContent = 'Start sending'; });
+  }
+
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    closeConnectDomainModal();
+    closeStartSequenceModal();
+  });
+</script>

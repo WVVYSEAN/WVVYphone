@@ -1,0 +1,120 @@
+{% comment %}
+The sign-in link email.
+
+A template rather than a string in views.py because this is the one email whose
+wording and rendering decide whether somebody can get into the app at all, and a
+string inside a function is not somewhere anyone will find to change it.
+
+Written to the old rules rather than the modern ones on purpose. Outlook still
+renders mail with Word's engine, which ignores padding on an inline-block anchor and
+most border-radius, so the button is padding on a <td> with a bgcolor and the anchor
+merely sits inside it — square corners in Outlook, round everywhere else, legible in
+both. The dark palette matches the app and the invite email, and it has a second
+benefit here: a mail client applying its own dark mode has very little left to
+invert, so the result stays close to intended.
+
+Deliberately absent: images, webfonts, and tracking. Every one of them is a request
+that can fail or be stripped in a message whose only job is to carry one link, and a
+click tracker is actively harmful — it rewrites the URL through a redirect, which is
+one more thing between a single-use token and the person trying to use it.
+{% endcomment %}<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="x-apple-disable-message-reformatting" />
+  <title>Your WVVYReach sign-in link</title>
+</head>
+<body style="margin:0;padding:0;background-color:#0b0d12;">
+
+  {% comment %}
+  Inbox preview text. Says what the mail is and how long it lasts, because that is
+  what someone scanning a list needs, and carries no part of the link. The trailing
+  spacer stops the client from padding the preview with the body copy that follows.
+  {% endcomment %}
+  <div style="display:none;font-size:1px;color:#0b0d12;line-height:1px;max-height:0;max-width:0;opacity:0;overflow:hidden;">
+    Your one-time sign-in link, good for the next {{ minutes }} minutes.
+    &#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;
+  </div>
+
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"
+         style="background-color:#0b0d12;">
+    <tr>
+      <td align="center" style="padding:32px 16px;">
+
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"
+               style="max-width:480px;background-color:#1c1e28;border:1px solid rgba(255,255,255,0.10);border-radius:16px;">
+
+          {# The cyan-violet hairline the app wears at the top of its login card. #}
+          <tr>
+            <td height="3" style="height:3px;line-height:3px;font-size:0;background-color:#00e8c8;border-radius:16px 16px 0 0;">&nbsp;</td>
+          </tr>
+
+          <tr>
+            <td style="padding:36px 32px 32px;font-family:-apple-system,'Segoe UI',Helvetica,Arial,sans-serif;">
+
+              <div style="font-size:20px;font-weight:800;letter-spacing:-0.5px;line-height:1;margin:0 0 28px;">
+                <span style="color:#00e8c8;">WVVY</span><span style="color:#eeeef5;">Reach</span>
+              </div>
+
+              <p style="margin:0 0 8px;font-size:17px;font-weight:700;color:#eeeef5;line-height:1.4;">
+                Here's your sign-in link
+              </p>
+              <p style="margin:0 0 28px;font-size:15px;color:#9899b0;line-height:1.6;">
+                Use the button below to sign in to WVVYReach. It works once, and only
+                for the next {{ minutes }} minutes.
+              </p>
+
+              {% comment %}
+              Padding on the td, not the anchor: Outlook drops padding on an
+              inline-block <a> and the button collapses to a coloured word.
+              {% endcomment %}
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 28px;">
+                <tr>
+                  <td align="center" bgcolor="#00e8c8" style="border-radius:999px;padding:14px 34px;">
+                    <a href="{{ link }}" style="font-family:-apple-system,'Segoe UI',Helvetica,Arial,sans-serif;font-size:15px;font-weight:700;color:#08131a;text-decoration:none;display:inline-block;">
+                      Sign in to WVVYReach
+                    </a>
+                  </td>
+                </tr>
+              </table>
+
+              {% comment %}
+              The URL in full, because a button is the first thing a corporate mail
+              gateway rewrites or strips, and this address is the whole point of the
+              message. Long, so it has to be allowed to break.
+              {% endcomment %}
+              {% comment %}
+              #9899b0 rather than the app's tertiary #5a5b72, which measures 2.51:1
+              against this card and is unreadable at 12px. This is 5.94:1. The app can
+              afford dim hint text on a screen the reader is already looking at; mail
+              gets read on a phone outdoors.
+              {% endcomment %}
+              <p style="margin:0 0 4px;font-size:12px;color:#9899b0;line-height:1.5;">
+                Or paste this into your browser:
+              </p>
+              <p style="margin:0 0 28px;font-size:12px;line-height:1.5;word-break:break-all;">
+                <a href="{{ link }}" style="color:#00e8c8;text-decoration:underline;">{{ link }}</a>
+              </p>
+
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                <tr>
+                  <td height="1" style="height:1px;line-height:1px;font-size:0;background-color:rgba(255,255,255,0.10);">&nbsp;</td>
+                </tr>
+              </table>
+
+              <p style="margin:20px 0 0;font-size:12px;color:#9899b0;line-height:1.6;">
+                If you didn't ask to sign in, you can ignore this email — nobody can
+                use the link but you, and it expires on its own.
+              </p>
+
+            </td>
+          </tr>
+        </table>
+
+      </td>
+    </tr>
+  </table>
+
+</body>
+</html>

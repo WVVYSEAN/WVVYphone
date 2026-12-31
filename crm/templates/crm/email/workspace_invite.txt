@@ -1,0 +1,36 @@
+{% comment %}
+The invite, in plain text.
+
+Text first and text-led for this message, because the previous version was a dark
+styled card with a single "Sign in with Google" button and nothing else — which reads
+as phishing to anybody who wasn't expecting it, and gave someone without a Google
+account no way forward at all. What an invitee actually needs is their address, the
+name of the thing they've been given access to, who added them, and how to get in.
+
+The instructions name the emailed-link route first. It works for every address,
+whereas the Google button only works if that address is a Google account, and the
+invitee has no way to know which they have.
+{% endcomment %}You've been added to {{ workspace_name }} on WVVYReach.
+
+WVVYReach is the tool {{ inviter }} uses to run email outreach for
+{{ workspace_name }}. You've been given {{ role }} access.
+
+TO SIGN IN
+
+1. Go to {{ login_url }}
+2. Enter this address: {{ email }}
+3. Press "Email me a sign-in link"
+4. Open the email that arrives and press "Sign in"
+
+The link is good for one use and expires shortly, so request it when you're ready to
+sign in rather than in advance.
+
+{% if google_hint %}If {{ email }} is a Google account, you can skip all of that and
+press "Continue with Google" on the same page instead.
+
+{% endif %}Sign in here any time: {{ login_url }}
+
+--
+You're receiving this because {{ inviter }} gave you access to {{ workspace_name }} on
+WVVYReach. If you weren't expecting it, you can ignore this email — nothing happens
+until you sign in.

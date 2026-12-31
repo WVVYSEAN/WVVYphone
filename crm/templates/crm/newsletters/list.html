@@ -1,0 +1,54 @@
+{% extends 'crm/newsletters/base.html' %}
+{% block newsletter_content %}
+<a class="nl-link" href="{% url 'newsletters' %}">← Newsletters</a>
+<div class="nl-row"><div><h1>{{ audience.name }}</h1><p class="nl-muted">{% if audience.active %}Accepting signups{% else %}Paused — signups and sending are disabled{% endif %}</p></div>
+{% if is_workspace_admin %}<form method="post">{% csrf_token %}<input type="hidden" name="action" value="create_draft"><button class="wvvy-btn-primary" type="submit">Write a newsletter</button></form>{% endif %}</div>
+{% if error %}<div class="nl-error" role="alert">{{ error }}</div>{% endif %}
+<section class="wvvy-card nl-card">
+  <h2>Newsletters</h2>
+  {% for broadcast in broadcasts %}
+  <a href="{% url 'newsletter_broadcast' broadcast.pk %}" class="nl-row" style="padding:12px 0;color:inherit;border-bottom:1px solid var(--border-subtle)"><span>{{ broadcast.subject }}</span><span class="nl-muted">{{ broadcast.get_status_display }} · {{ broadcast.created_at|date:'M j, Y' }}</span></a>
+  {% empty %}<p class="nl-muted">No newsletters yet. Start with a draft.</p>{% endfor %}
+</section>
+<section class="wvvy-card nl-card">
+  <h2>Subscribers · {{ subscribers.paginator.count }}</h2>
+  <p class="nl-muted">Unsubscribed addresses remain here as a record. Bounced, complained, and globally opted-out contacts are excluded when sending.</p>
+  <div class="nl-scroll"><table><thead><tr><th>Contact</th><th>Email</th><th>Status</th><th>Consent recorded</th>{% if is_workspace_admin %}<th></th>{% endif %}</tr></thead><tbody>
+    {% for subscription in subscribers %}
+    <tr><td><a class="nl-link" href="{% url 'contact_detail' subscription.contact_id %}">{{ subscription.contact.name }}</a></td><td>{{ subscription.email }}</td><td>{% if subscription.contact.unsubscribed or subscription.contact.email_bounced or subscription.contact.complained %}Suppressed{% else %}{{ subscription.get_status_display }}{% endif %}</td><td><span title="{{ subscription.consent_text }}">{{ subscription.consent_at|date:'M j, Y' }}</span></td>
+    {% if is_workspace_admin %}<td>{% if subscription.status == 'active' %}<form method="post">{% csrf_token %}<input type="hidden" name="action" value="unsubscribe"><input type="hidden" name="subscription_id" value="{{ subscription.pk }}"><button type="submit" class="nl-link">Unsubscribe</button></form>{% endif %}</td>{% endif %}</tr>
+    {% empty %}<tr><td colspan="5" class="nl-muted">Your form subscribers will appear here.</td></tr>{% endfor %}
+  </tbody></table></div>
+  {% if subscribers.has_previous %}<a class="nl-link" href="?page={{ subscribers.previous_page_number }}">Previous</a>{% endif %}
+  {% if subscribers.paginator.num_pages > 1 %}<span class="nl-muted">Page {{ subscribers.number }} of {{ subscribers.paginator.num_pages }}</span>{% endif %}
+  {% if subscribers.has_next %}<a class="nl-link" href="?page={{ subscribers.next_page_number }}">Next</a>{% endif %}
+</section>
+{% if is_workspace_admin %}
+<div class="nl-grid">
+  <section class="wvvy-card nl-card">
+    <h2>Connect your signup form</h2>
+    <p class="nl-muted">Your website server should POST JSON to this URL after validating the form. Keep the integration key in your server environment.</p>
+    <p><strong>Endpoint</strong></p><code>{{ endpoint }}</code>
+    {% if integration_key %}<div class="nl-notice"><strong>Save this key now. It is only shown once.</strong><p><code>{{ integration_key }}</code></p></div>{% endif %}
+    <form method="post">{% csrf_token %}<input type="hidden" name="action" value="rotate_key"><button type="submit" class="wvvy-btn-primary">{% if audience.webhook_key_hash %}Replace integration key{% else %}Generate integration key{% endif %}</button></form>
+    {% if audience.webhook_key_hash %}<p class="nl-muted">Replacing the key immediately disables the previous one.</p>{% endif %}
+    <p><strong>Authorization header</strong></p><code>Authorization: Bearer YOUR_INTEGRATION_KEY</code>
+    <p><strong>Example JSON</strong></p>
+    <pre>{
+  "email": "alex@example.com",
+  "name": "Alex Morgan",
+  "company": "Example Co",
+  "newsletter_consent": true,
+  "consent_text": "I agree to receive the Founders-Match newsletter.",
+  "metadata": {"audience": "founder"}
+}</pre>
+    <p class="nl-muted">Use Content-Type: application/json. Send the checkbox's actual boolean value. A false value creates the contact without enrolling them. Repeated submissions reuse the contact and preserve opt-outs.</p>
+  </section>
+  <section class="wvvy-card nl-card" style="align-self:start">
+    <h2>List settings</h2>
+    <p class="nl-muted">The sender mailing address appears in every email footer. Email credentials and the verified From address come from this workspace's Settings.</p>
+    <form method="post">{% csrf_token %}<input type="hidden" name="action" value="save_list">{{ form.as_p }}<button class="wvvy-btn-primary" type="submit">Save settings</button></form>
+  </section>
+</div>
+{% endif %}
+{% endblock %}

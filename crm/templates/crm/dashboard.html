@@ -1,336 +1,1038 @@
 {% extends 'crm/base.html' %}
 
-{% block title %}WVVYphone Dashboard{% endblock %}
+{% block title %}WVVYReach Dashboard{% endblock %}
 
-{% block content %}
+{% block extra_head %}
+<link href="https://fonts.googleapis.com/css2?family=DM+Mono:ital,wght@0,300;0,400;0,500;1,300&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 <style>
-  @import url('https://fonts.googleapis.com/css2?family=DM+Sans:ital,wght@0,400;0,600;0,700&family=DM+Mono:wght@400;500&display=swap');
-
+  /* ── Dashboard analytics design tokens ─────────────────────── */
   :root {
-    --d-bg:      #0d111a;
-    --d-card:    #161c2b;
-    --d-card2:   #1a2235;
-    --d-border:  rgba(255,255,255,.06);
-    --d-cyan:    #00e5cc;
-    --d-blue:    #4f8ef7;
-    --d-rose:    #f43f5e;
-    --d-amber:   #f59e0b;
-    --d-violet:  #8b5cf6;
-    --d-text:    #e2e8f0;
-    --d-muted:   #64748b;
-    --d-mono:    'DM Mono', 'JetBrains Mono', monospace;
-    --d-sans:    'DM Sans', system-ui, sans-serif;
+    --d-cyan:    #4734f7;
+    --d-teal:    #267347;
+    --d-purple:  #7357c7;
+    --d-orange:  #ad480d;
+    --d-red:     #b42345;
+    --d-green:   #267347;
+    --d-surface: #ffffff;
+    --d-border:  rgba(0,200,255,0.10);
+    --d-muted:   #666666;
   }
 
-  @keyframes fadeUp {
-    from { opacity:0; transform:translateY(14px); }
-    to   { opacity:1; transform:translateY(0); }
+  .dash-section-label {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    font-family: 'DM Mono', monospace;
+    font-size: 9px;
+    font-weight: 500;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--d-muted);
+    margin-bottom: 0.875rem;
   }
-  @keyframes growBar {
-    from { width:0; }
-  }
-  @keyframes dPing {
-    75%,100% { transform:scale(2.2); opacity:0; }
-  }
-  @keyframes dPulse {
-    0%,100% { opacity:1; }
-    50%     { opacity:.35; }
+  .dash-section-label::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background: var(--d-border);
   }
 
-  .d-card {
-    background: var(--d-card);
+  /* ── Collapsible sections ───────────────────────────────────────
+     The sections start collapsed so the page opens on what needs watching — the
+     warming ramp — instead of on a screen of charts nobody scrolled past.
+
+     Each header is a card rather than a caption with a rule: a 9px label reads
+     as a divider, and nobody clicks a divider. The subtitle names what is inside
+     so the collapsed page still works as a table of contents rather than four
+     unlabelled bars. Static captions stay as `.dash-section-label`, which keeps
+     "card" meaning "this opens" everywhere on the page.
+
+     The header and its panel share one bordered container, so opening a section
+     grows the card it was clicked on. Two separately bordered blocks stacked up
+     read as two things that happen to be adjacent, which leaves the panel
+     looking like it belongs to whatever comes next as much as to what opened
+     it. */
+  .dash-acc {
+    background: var(--d-surface);
+    border: 1px solid var(--d-border);
+    border-left: 3px solid var(--card-accent, var(--d-cyan));
+    border-radius: 14px;
+    overflow: hidden;
+    margin-bottom: 0.875rem;
+    transition: border-color 0.22s ease;
+  }
+  .dash-acc:hover { border-color: rgba(0,212,255,0.26); }
+
+  .dash-acc-card {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    border: none;
+    border-bottom: 1px solid transparent;
+    border-radius: 0;
+    padding: 15px 20px;
+    margin: 0;
+    cursor: pointer;
+    transition: background 0.18s ease, border-color 0.22s ease;
+  }
+  .dash-acc-card:hover { background: rgba(255,255,255,0.025); }
+  /* Inset, because the button now runs to the edges of the card it sits in and
+     an outset ring would be clipped by the card's own overflow. */
+  .dash-acc-card:focus-visible {
+    outline: 2px solid var(--card-accent, var(--d-cyan));
+    outline-offset: -2px;
+  }
+  /* Open, the header becomes the top of a card rather than the whole of one, so
+     it gets a rule under it instead of air. */
+  .dash-acc-card[aria-expanded="true"] { border-bottom-color: var(--d-border); }
+  .dash-acc-text { flex: 1; min-width: 0; }
+  .dash-acc-title {
+    display: block;
+    font-family: 'Inter Tight', sans-serif;
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    color: #151515;
+  }
+  .dash-acc-sub {
+    display: block;
+    margin-top: 3px;
+    font-family: 'DM Mono', monospace;
+    font-size: 10.5px;
+    line-height: 1.5;
+    color: var(--d-muted);
+  }
+  .dash-acc-chev {
+    flex-shrink: 0;
+    font-size: 13px;
+    color: var(--d-muted);
+    transition: transform 180ms ease, color 180ms ease;
+  }
+  .dash-acc-card:hover .dash-acc-chev { color: var(--card-accent, var(--d-cyan)); }
+  .dash-acc-card[aria-expanded="true"] .dash-acc-chev {
+    transform: rotate(180deg);
+    color: var(--card-accent, var(--d-cyan));
+  }
+  /* Hidden with display rather than an animated max-height: these panels hold
+     charts and grids whose height is not knowable up front, so any ceiling is
+     either too low and clips them or too high and animates to the wrong number. */
+  .dash-acc-body[hidden] { display: none; }
+  .dash-acc-body {
+    padding: 18px 20px 20px;
+    /* Sunk below the card it sits in, so the cards inside the panel still read
+       as cards instead of dissolving into the same flat surface. */
+    background: #f6f6f6;
+    animation: dash-acc-in 240ms ease both;
+  }
+  /* The blocks inside carry bottom margins that used to hold the next section
+     off. Inside the card that margin is just a strip of empty floor. */
+  .dash-acc-body > :last-child { margin-bottom: 0 !important; }
+  @keyframes dash-acc-in {
+    from { opacity: 0; transform: translateY(-6px); }
+    to   { opacity: 1; transform: translateY(0); }
+  }
+
+  /* ── Domain warming ─────────────────────────────────────────────
+     The timeline is a row of blocks rather than a chart. There are eight discrete
+     weekly steps, and the question being asked of it is "which one are we standing
+     in and how far through" — which a line graph answers worse than eight blocks. */
+  .warm-strip { display:grid; grid-template-columns:repeat(4,1fr); gap:1rem; margin-bottom:1.375rem; }
+  .warm-stat-label { font-family:'DM Mono',monospace; font-size:9px; text-transform:uppercase;
+    letter-spacing:.14em; color:var(--d-muted); margin-bottom:5px; }
+  .warm-stat-value { font-family:'Inter Tight',sans-serif; font-size:22px; font-weight:800;
+    color:#151515; line-height:1.15; }
+  .warm-stat-sub { font-family:'DM Mono',monospace; font-size:10px; color:#707070; margin-top:4px; }
+
+  .warm-timeline { display:flex; gap:4px; margin-bottom:1.375rem; }
+  .warm-stage { flex:1; min-width:0; }
+  .warm-stage-bar { height:9px; border-radius:5px; background:rgba(0,212,255,0.09); overflow:hidden; }
+  .warm-stage-fill { height:100%; width:0; border-radius:5px; background:var(--d-teal);
+    transition:width .6s ease; }
+  .warm-stage.done .warm-stage-fill { background:rgba(0,255,204,0.38); }
+  .warm-stage.current .warm-stage-bar { box-shadow:0 0 0 1px rgba(0,255,204,0.45); }
+  .warm-stage-cap { font-family:'DM Mono',monospace; font-size:10px; text-align:center;
+    margin-top:6px; color:#707070; white-space:nowrap; }
+  .warm-stage.current .warm-stage-cap { color:var(--d-teal); }
+
+  .warm-note { border-radius:10px; padding:10px 14px; margin-bottom:1.375rem;
+    font-family:'DM Mono',monospace; font-size:11px; line-height:1.55; }
+  .warm-health { display:grid; grid-template-columns:repeat(3,1fr); gap:0.75rem; }
+  .warm-gate { border:1px solid var(--d-border); border-radius:10px; padding:12px 14px; }
+  .warm-gate-value { font-family:'Inter Tight',sans-serif; font-size:20px; font-weight:800; line-height:1.15; }
+  .warm-gate-limit { font-family:'DM Mono',monospace; font-size:9.5px; color:#707070;
+    margin-top:5px; line-height:1.5; }
+  .warm-event { display:flex; gap:10px; align-items:baseline; padding:7px 0;
+    border-top:1px solid var(--d-border); font-family:'DM Mono',monospace; font-size:10.5px; }
+  .warm-event-kind { flex-shrink:0; width:92px; font-size:9px; letter-spacing:.08em;
+    text-transform:uppercase; }
+
+  /* ── Owner's View ───────────────────────────────────────────────
+     One row per campaign, and the leads behind any row on demand. A table rather
+     than the card grid the rest of the page uses, because the question here is
+     comparative — which campaign is worth the morning — and cards make you hold
+     six numbers in your head while you scroll between them. */
+  .ov-table { width:100%; border-collapse:collapse; font-family:'DM Mono',monospace; font-size:11px; }
+  .ov-table th {
+    font-size:9px; letter-spacing:.12em; text-transform:uppercase; color:var(--d-muted);
+    font-weight:500; text-align:right; padding:0 10px 9px; white-space:nowrap;
+    border-bottom:1px solid var(--d-border);
+  }
+  .ov-table th:first-child, .ov-table td:first-child { text-align:left; padding-left:0; }
+  .ov-table th.ov-sortable { cursor:pointer; user-select:none; }
+  .ov-table th.ov-sortable:hover { color:#151515; }
+  .ov-table th .ov-arrow { opacity:0; margin-left:4px; }
+  .ov-table th.ov-on { color:var(--d-purple); }
+  .ov-table th.ov-on .ov-arrow { opacity:1; }
+  .ov-table td { text-align:right; padding:10px; color:#454545; border-bottom:1px solid rgba(0,200,255,0.05); }
+  .ov-row { cursor:pointer; transition:background .15s; }
+  .ov-row:hover { background:rgba(168,85,247,0.06); }
+  .ov-row.ov-open { background:rgba(168,85,247,0.09); }
+  .ov-name { color:#151515; font-family:'Inter Tight',sans-serif; font-size:12.5px; font-weight:600; }
+  .ov-caret { display:inline-block; width:12px; color:var(--d-muted); transition:transform .18s ease; }
+  .ov-row.ov-open .ov-caret { transform:rotate(90deg); color:var(--d-purple); }
+  .ov-dim { color:#707070; }
+  .ov-total td { border-top:1px solid var(--d-border); border-bottom:none; color:#151515;
+    font-weight:500; padding-top:12px; }
+
+  /* The expanded panel is a nested table inside one cell rather than more rows in
+     the same table, so the campaign columns stay aligned to campaign numbers and
+     the lead columns to lead numbers. They are different things counted per
+     campaign and per person, and one grid cannot mean both. */
+  .ov-detail td { padding:0; border-bottom:1px solid rgba(0,200,255,0.05); }
+  .ov-detail-inner { padding:14px 14px 18px; background:#f6f6f6; }
+  .ov-owner-bar { display:flex; gap:5px; flex-wrap:wrap; margin-bottom:12px; align-items:center; }
+  .ov-owner-btn {
+    font-family:'DM Mono',monospace; font-size:10px; padding:4px 11px; border-radius:20px;
+    border:1px solid rgba(168,85,247,0.18); background:transparent; color:var(--d-muted);
+    cursor:pointer; transition:.15s;
+  }
+  .ov-owner-btn:hover { color:#151515; border-color:rgba(168,85,247,0.4); }
+  .ov-owner-btn.active { background:rgba(168,85,247,0.16); border-color:rgba(168,85,247,0.45);
+    color:var(--d-purple); }
+  .ov-lead-link { color:#151515; text-decoration:none; }
+  .ov-lead-link:hover { color:var(--d-purple); text-decoration:underline; }
+  /* A right-aligned number butted against a left-aligned address reads as one
+     string — "0" and an email become "0name@example.com". */
+  .ov-lead-contact { padding-left:26px !important; }
+  /* Long enough to be worth scrolling, short enough that the schedule table
+     underneath is still reachable without scrolling past a hundred leads. */
+  .ov-lead-scroll { max-height:460px; overflow-y:auto; }
+  .ov-pill { display:inline-block; font-size:9px; letter-spacing:.08em; text-transform:uppercase;
+    padding:2px 8px; border-radius:20px; }
+  .ov-yes { background:rgba(34,217,106,0.14); color:var(--d-green); }
+  .ov-no  { background:rgba(255,107,53,0.13); color:var(--d-orange); }
+  .ov-date-input {
+    font-family:'DM Mono',monospace; font-size:11px; color:#454545; text-align:right;
+    background:transparent; border:1px solid transparent; border-radius:7px; padding:3px 7px;
+    cursor:pointer; color-scheme:dark;
+  }
+  .ov-date-input:hover  { border-color:rgba(168,85,247,0.3); }
+  .ov-date-input:focus  { outline:none; border-color:var(--d-purple); background:#f6f6f6; }
+  .ov-empty { font-family:'DM Mono',monospace; font-size:11px; color:var(--d-muted);
+    padding:18px 0; text-align:center; }
+
+  /* ── Live feed ──────────────────────────────────────────────────
+     Scrolls inside a fixed box rather than growing the page: it holds the most
+     recent 150 events, and a card that runs to nine screens buries the funnel
+     and the geography that share the section with it. */
+  .feed-chips { display:flex; gap:5px; flex-wrap:wrap; margin-bottom:12px; }
+  .feed-chip {
+    font-family:'DM Mono',monospace; font-size:10px; padding:4px 11px; border-radius:20px;
+    border:1px solid rgba(0,255,204,0.16); background:transparent; color:var(--d-muted);
+    cursor:pointer; transition:.15s;
+  }
+  .feed-chip:hover { color:#151515; border-color:rgba(0,255,204,0.4); }
+  .feed-chip.active { background:rgba(0,255,204,0.14); border-color:rgba(0,255,204,0.45);
+    color:var(--d-teal); }
+  /* The count is what makes a chip worth reading before it is clicked — it says
+     whether there is anything behind it. */
+  .feed-chip-n { opacity:.55; margin-left:6px; }
+  .feed-scroll { max-height:440px; overflow-y:auto; padding-right:6px; }
+  .feed-row {
+    display:flex; align-items:flex-start; gap:0.625rem;
+    padding:9px 8px; border-radius:8px; text-decoration:none;
+    border-bottom:1px solid rgba(0,200,255,0.06);
+    transition:background .15s;
+  }
+  .feed-row:last-child { border-bottom:none; }
+  .feed-row:hover { background:rgba(0,255,204,0.05); }
+  .feed-line { flex:1; min-width:0; }
+  .feed-text {
+    font-family:'DM Mono',monospace; font-size:10px; color:#666666; margin:2px 0 0;
+    overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  }
+  .feed-when { font-family:'DM Mono',monospace; font-size:9px; color:#707070;
+    flex-shrink:0; margin-top:2px; white-space:nowrap; }
+  .feed-empty { font-family:'DM Mono',monospace; font-size:10.5px; color:var(--d-muted);
+    text-align:center; padding:1.75rem 0; }
+
+  .ab-metric-btn { font-family:'DM Mono',monospace; font-size:10px; padding:4px 10px; border-radius:20px;
+    cursor:pointer; border:1px solid rgba(0,212,255,0.1); background:transparent; color:var(--d-muted); transition:.15s; }
+  .ab-metric-btn.active { background:rgba(0,212,255,0.12); border-color:rgba(0,212,255,0.3); color:var(--d-cyan); }
+  .ab-tabs { display:flex; gap:2px; flex-wrap:wrap; margin-bottom:14px;
+    border-bottom:1px solid var(--d-border); }
+  .ab-tab { font-family:'DM Mono',monospace; font-size:10px; padding:7px 12px; cursor:pointer;
+    border:none; border-bottom:2px solid transparent; background:transparent; color:var(--d-muted);
+    transition:.15s; max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .ab-tab:hover { color:var(--d-text); }
+  .ab-tab.active { color:var(--d-cyan); border-bottom-color:var(--d-cyan); }
+  .ab-tab .ab-tab-count { opacity:.55; margin-left:6px; }
+  .dash-card {
+    background: var(--d-surface);
     border: 1px solid var(--d-border);
     border-radius: 14px;
     padding: 20px;
+    position: relative;
+    overflow: hidden;
+    transition: transform 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
   }
-  .d-label {
-    font-family: var(--d-sans);
-    font-size: .6875rem;
-    font-weight: 600;
-    letter-spacing: .07em;
+  .dash-card:hover {
+    transform: translateY(-2px);
+    border-color: rgba(0,212,255,0.20);
+    box-shadow: 0 8px 32px rgba(21,21,21,0.06);
+  }
+  .dash-card::before {
+    content: '';
+    position: absolute;
+    top: 0; left: 0; right: 0;
+    height: 2px;
+    background: var(--card-accent, transparent);
+    opacity: 0;
+    transition: opacity 0.22s ease;
+  }
+  .dash-card:hover::before { opacity: 1; }
+
+  .kpi-card {
+    background: var(--d-surface);
+    border: 1px solid var(--d-border);
+    border-radius: 14px;
+    padding: 18px 20px;
+    position: relative;
+    overflow: hidden;
+    transition: transform 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
+  }
+  .kpi-card:hover {
+    transform: translateY(-2px);
+    border-color: rgba(0,212,255,0.20);
+    box-shadow: 0 8px 32px rgba(21,21,21,0.06);
+  }
+  .kpi-card::before {
+    content: '';
+    position: absolute;
+    top: 0; left: 0; right: 0;
+    height: 2px;
+    background: var(--card-accent, transparent);
+    opacity: 0;
+    transition: opacity 0.22s ease;
+  }
+  .kpi-card:hover::before { opacity: 1; }
+
+  .kpi-label {
+    font-family: 'DM Mono', monospace;
+    font-size: 9px;
+    font-weight: 500;
+    letter-spacing: 0.14em;
     text-transform: uppercase;
     color: var(--d-muted);
+    margin-bottom: 0.5rem;
   }
-  .d-num {
-    font-family: var(--d-mono);
-    font-size: 2rem;
+  .kpi-value {
+    font-family: 'Inter Tight', sans-serif;
+    font-size: 28px;
+    font-weight: 800;
+    line-height: 1;
+    color: var(--card-color, #151515);
+    margin-bottom: 0.375rem;
+  }
+  .kpi-trend {
+    font-family: 'DM Mono', monospace;
+    font-size: 10px;
+    color: var(--d-muted);
+  }
+  .kpi-sparkline {
+    position: absolute;
+    bottom: 12px;
+    right: 12px;
+    width: 80px;
+    height: 40px;
+    opacity: 0.6;
+    pointer-events: none;
+  }
+  .range-btn {
+    font-family: 'DM Mono', monospace;
+    font-size: 11px;
     font-weight: 500;
-    color: var(--d-text);
-    line-height: 1.1;
-    margin-top: 4px;
-  }
-  .d-chart-title {
-    font-family: var(--d-sans);
-    font-size: .8125rem;
-    font-weight: 700;
-    color: var(--d-text);
-    margin-bottom: 14px;
-  }
-  .d-range-btn {
-    font-size: .6875rem;
-    font-weight: 600;
-    padding: 4px 11px;
-    border-radius: 6px;
-    text-decoration: none;
+    padding: 5px 12px;
+    border-radius: 99px;
+    border: none;
+    background: transparent;
     color: var(--d-muted);
-    transition: all 130ms ease;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+    white-space: nowrap;
   }
-  .d-range-btn:hover { color: var(--d-text); }
-  .d-range-btn.active { background: var(--d-cyan); color: #0d111a; }
-  .d-kpi-sub {
-    font-size: .6875rem;
+  .range-btn.active {
+    background: rgba(0,212,255,0.12);
+    color: #4734f7;
+  }
+  .chart-label {
+    font-family: 'DM Mono', monospace;
+    font-size: 9px;
     color: var(--d-muted);
-    margin-top: 5px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+  }
+  .funnel-bar-track {
+    flex: 1;
+    height: 6px;
+    background: rgba(255,255,255,0.05);
+    border-radius: 3px;
+    overflow: hidden;
+  }
+  .funnel-bar-fill {
+    height: 100%;
+    border-radius: 3px;
+    animation: growWidth 1s ease 0.5s both;
+  }
+  .geo-bar-track {
+    flex: 1;
+    height: 5px;
+    background: rgba(255,255,255,0.05);
+    border-radius: 3px;
+    overflow: hidden;
+  }
+  .geo-bar-fill {
+    height: 100%;
+    border-radius: 3px;
+    animation: growWidth 1s ease 0.6s both;
+  }
+  @keyframes growWidth {
+    from { width: 0 !important; }
+  }
+  .ping-dot {
+    position: relative;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .ping-dot::after {
+    content: '';
+    position: absolute;
+    inset: -3px;
+    border-radius: 50%;
+    border: 1px solid currentColor;
+    opacity: 0;
+    animation: pingRing 2s ease-out infinite;
+  }
+  @keyframes pingRing {
+    0%   { transform: scale(1); opacity: 0.5; }
+    100% { transform: scale(2.5); opacity: 0; }
+  }
+  @keyframes drawLine {
+    from { stroke-dashoffset: 1000; }
+  }
+  .live-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #267347;
+    box-shadow: 0 0 6px #267347;
+    animation: livePulse 1.5s ease-in-out infinite;
+    flex-shrink: 0;
+  }
+  @keyframes livePulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.35; }
+  }
+  @media (max-width: 1100px) {
+    .kpi-grid-5 { grid-template-columns: repeat(3, 1fr) !important; }
+    .kpi-grid-3 { grid-template-columns: repeat(2, 1fr) !important; }
+    .chart-grid  { grid-template-columns: 1fr !important; }
+    .bottom-grid { grid-template-columns: 1fr !important; }
+  }
+  @media (max-width: 700px) {
+    .kpi-grid-5 { grid-template-columns: repeat(2, 1fr) !important; }
+    .kpi-grid-3 { grid-template-columns: 1fr !important; }
   }
 </style>
+{% endblock %}
 
-<main class="max-w-7xl mx-auto px-6 py-8 space-y-6" style="font-family:var(--d-sans)">
+{% block content %}
+<main style="max-width:1400px;margin:0 auto;padding:28px 32px">
 
-  <!-- ═══ ANALYTICS SECTION ═══════════════════════════════════════════════════ -->
-
-  <!-- Page header -->
-  <div class="flex items-center justify-between" style="animation:fadeUp .35s ease both">
+  <!-- ══════════════════════ PAGE HEADER ══════════════════════════ -->
+  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:2rem;flex-wrap:wrap;gap:1rem">
     <div>
-      <h1 style="font-size:1.25rem;font-weight:700;color:var(--d-text)">WVVYphone Dashboard</h1>
-      <p class="d-kpi-sub">{{ contact_total }} total contact{{ contact_total|pluralize }} across all stages</p>
+      <h1 style="font-family:'Inter Tight',sans-serif;font-size:1.5rem;font-weight:800;color:#151515;letter-spacing:-0.02em;margin-bottom:0.25rem">Campaign Overview</h1>
+      <p style="font-family:'DM Mono',monospace;font-size:11px;color:var(--d-muted)">{{ workspace.name }}</p>
     </div>
-    <div class="flex items-center gap-3">
-      <div class="flex items-center gap-1" style="background:var(--d-card);border:1px solid var(--d-border);border-radius:8px;padding:3px">
-        <a href="?range=7d"  class="d-range-btn {% if time_range == '7d' %}active{% endif %}">7d</a>
-        <a href="?range=30d" class="d-range-btn {% if time_range == '30d' %}active{% endif %}">30d</a>
-        <a href="?range=90d" class="d-range-btn {% if time_range == '90d' %}active{% endif %}">90d</a>
+    <div style="display:flex;align-items:center;gap:0.75rem;flex-wrap:wrap">
+      <div style="display:flex;background:#f6f6f6;border:1px solid var(--d-border);border-radius:99px;padding:3px">
+        <button onclick="setRange(this,'7d')"  class="range-btn active">7D</button>
+        <button onclick="setRange(this,'30d')" class="range-btn">30D</button>
+        <button onclick="setRange(this,'90d')" class="range-btn">90D</button>
+        <button onclick="setRange(this,'all')" class="range-btn">ALL</button>
       </div>
-      <button onclick="openAddModal('contact','cold_lead')" class="wvvy-btn-primary">+ Add Lead</button>
+      <a href="/leads/search/" class="wvvy-btn-primary">+ Import Leads</a>
     </div>
   </div>
 
-  <!-- KPI Row 1 — outreach (5 cards with sparklines) -->
-  <div class="grid grid-cols-5 gap-4">
+  <!-- ══════════════ SECTION: WARMING ═════════════════════════════ -->
+  <!-- Folds like the four below it, but starts open: while a domain is ramping
+       this is the one part of the page that has to be looked at daily, and it is
+       the reason the others start closed. Anyone who disagrees can shut it, and
+       it stays shut. -->
+  <section class="dash-acc" style="--card-accent:var(--d-teal)">
+  <button type="button" class="dash-acc-card"
+          aria-expanded="true" aria-controls="acc-warming" onclick="toggleAcc('warming')">
+    <span class="dash-acc-text">
+      <span class="dash-acc-title">Domain Warming</span>
+      <span class="dash-acc-sub">Today's send cap, ramp stage and sending health</span>
+    </span>
+    <span class="dash-acc-chev" aria-hidden="true">▾</span>
+  </button>
+  <div class="dash-acc-body" id="acc-warming">
 
-    <div class="d-card" style="animation:fadeUp .4s ease .05s both">
-      <p class="d-label">Leads Reached</p>
-      <p class="d-num" id="kpi-reached" data-target="{{ leads_reached }}">0</p>
-      <svg class="w-full" height="28" id="spark-reached" style="margin-top:8px;display:block"></svg>
-      <p class="d-kpi-sub">last {{ time_range }}</p>
+  <div class="dash-card" style="--card-accent:var(--d-teal);margin-bottom:2.5rem">
+    <div id="warm-loading" style="font-family:'DM Mono',monospace;font-size:11px;color:var(--d-muted)">
+      Loading warming plan…
     </div>
 
-    <div class="d-card" style="animation:fadeUp .4s ease .10s both">
-      <p class="d-label">Replies Received</p>
-      <p class="d-num" id="kpi-replies" data-target="{{ replies_received }}">0</p>
-      <svg class="w-full" height="28" id="spark-replies" style="margin-top:8px;display:block"></svg>
-      <p class="d-kpi-sub">last {{ time_range }}</p>
-    </div>
-
-    <div class="d-card" style="animation:fadeUp .4s ease .15s both">
-      <p class="d-label">Reply Rate</p>
-      <p class="d-num" style="color:var(--d-cyan)" id="kpi-rate" data-target="{{ reply_rate }}">0<span style="font-size:1rem;color:var(--d-muted)">%</span></p>
-      <svg class="w-full" height="28" id="spark-rate" style="margin-top:8px;display:block"></svg>
-      <p class="d-kpi-sub">last {{ time_range }}</p>
-    </div>
-
-    <div class="d-card" style="animation:fadeUp .4s ease .20s both">
-      <p class="d-label">Calls Made</p>
-      <p class="d-num" style="color:var(--d-cyan)" id="kpi-calls" data-target="{{ calls_made }}">0</p>
-      <svg class="w-full" height="28" id="spark-calls" style="margin-top:8px;display:block"></svg>
-      <p class="d-kpi-sub">logged all-time</p>
-    </div>
-
-    <div class="d-card" style="animation:fadeUp .4s ease .25s both">
-      <p class="d-label">Meetings Booked</p>
-      <p class="d-num" id="kpi-meetings" data-target="{{ meetings_booked }}">0</p>
-      <svg class="w-full" height="28" id="spark-meetings" style="margin-top:8px;display:block"></svg>
-      <p class="d-kpi-sub">last {{ time_range }}</p>
-    </div>
-
-  </div>
-
-  <!-- KPI Row 2 — pipeline (3 cards) -->
-  <div class="grid grid-cols-3 gap-4">
-
-    <div class="d-card" style="animation:fadeUp .4s ease .30s both">
-      <p class="d-label">Total Contacts</p>
-      <p class="d-num" id="kpi-total" data-target="{{ contact_total }}">0</p>
-    </div>
-
-    <div class="d-card" style="animation:fadeUp .4s ease .35s both">
-      <p class="d-label">Calls Pending</p>
-      <p class="d-num" id="kpi-pending" data-target="{{ calls_pending }}">0</p>
-      <p class="d-kpi-sub">not yet called</p>
-    </div>
-
-    <div class="d-card" style="animation:fadeUp .4s ease .40s both">
-      <p class="d-label">Closed Won</p>
-      <p class="d-num" style="color:var(--d-cyan)" id="kpi-won" data-target="{{ contact_won }}">0</p>
-    </div>
-
-  </div>
-
-  <!-- Charts row — bar chart | gauge | donut -->
-  <div class="grid grid-cols-3 gap-4">
-
-    <!-- Outreach Volume bar chart -->
-    <div class="d-card" style="animation:fadeUp .4s ease .45s both">
-      <p class="d-chart-title">Outreach Volume</p>
-      <div class="flex items-center gap-4" style="margin-bottom:12px;font-size:.6875rem;color:var(--d-muted)">
-        <span style="display:inline-flex;align-items:center;gap:5px">
-          <span style="width:9px;height:9px;border-radius:2px;background:var(--d-cyan);display:inline-block"></span>Reached
-        </span>
-        <span style="display:inline-flex;align-items:center;gap:5px">
-          <span style="width:9px;height:9px;border-radius:2px;background:var(--d-blue);display:inline-block"></span>Replied
-        </span>
-      </div>
-      <svg id="chart-bar" width="100%" height="110" style="display:block;overflow:visible"></svg>
-    </div>
-
-    <!-- Reply Rate gauge -->
-    <div class="d-card flex flex-col items-center" style="animation:fadeUp .4s ease .50s both">
-      <p class="d-chart-title" style="text-align:center;width:100%">Reply Rate</p>
-      <svg id="chart-gauge" viewBox="0 0 160 100" width="100%" style="max-width:190px;display:block"></svg>
-      <p style="font-family:var(--d-mono);font-size:1.75rem;font-weight:500;color:var(--d-cyan);margin-top:-4px">{{ reply_rate }}<span style="font-size:1rem;color:var(--d-muted)">%</span></p>
-      <p class="d-kpi-sub">last {{ time_range }}</p>
-    </div>
-
-    <!-- AI Activity donut -->
-    <div class="d-card" style="animation:fadeUp .4s ease .55s both">
-      <p class="d-chart-title">AI Activity</p>
-      <div style="display:flex;align-items:center;gap:18px">
-        <svg id="chart-donut" viewBox="0 0 100 100" width="90" height="90" style="flex-shrink:0"></svg>
-        <div id="donut-legend" style="font-family:var(--d-sans);font-size:.6875rem;color:var(--d-muted);display:flex;flex-direction:column;gap:8px"></div>
+    <!-- No ramp running -->
+    <div id="warm-off" style="display:none">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:1.5rem;flex-wrap:wrap">
+        <div style="max-width:36rem">
+          <h3 style="font-family:'Inter Tight',sans-serif;font-size:0.9375rem;font-weight:700;color:#151515;margin-bottom:6px">
+            No warming plan running
+          </h3>
+          <p style="font-family:'DM Mono',monospace;font-size:11px;line-height:1.65;color:var(--d-muted)">
+            Sending volume is coming from the daily cap in Settings. A warming plan takes that
+            number over and raises it one step per week of sending, holding or dropping back on
+            its own if bounces or spam complaints climb. Every campaign here shares one plan,
+            because they all send from one address and share one sending reputation.
+          </p>
+          <p id="warm-off-ladder" style="font-family:'DM Mono',monospace;font-size:10.5px;color:#707070;margin-top:10px"></p>
+        </div>
+        <button onclick="startWarming()" class="wvvy-btn-primary" id="warm-start-btn">Start warming</button>
       </div>
     </div>
 
+    <!-- Ramp running -->
+    <div id="warm-live" style="display:none">
+      <div class="warm-strip">
+        <div>
+          <div class="warm-stat-label">Sent Today</div>
+          <div class="warm-stat-value" id="warm-today">—</div>
+          <div class="warm-stat-sub" id="warm-today-sub"></div>
+        </div>
+        <div>
+          <div class="warm-stat-label">Stage</div>
+          <div class="warm-stat-value" id="warm-stage">—</div>
+          <div class="warm-stat-sub" id="warm-stage-sub"></div>
+        </div>
+        <div>
+          <div class="warm-stat-label">Status</div>
+          <div class="warm-stat-value" id="warm-status" style="font-size:18px">—</div>
+          <div class="warm-stat-sub" id="warm-status-sub"></div>
+        </div>
+        <div>
+          <div class="warm-stat-label">Next Step</div>
+          <div class="warm-stat-value" id="warm-next" style="font-size:18px">—</div>
+          <div class="warm-stat-sub" id="warm-next-sub"></div>
+        </div>
+      </div>
+
+      <div class="warm-timeline" id="warm-timeline"></div>
+
+      <div id="warm-note" class="warm-note" style="display:none"></div>
+
+      <div class="ab-tabs" id="warm-tabs" style="display:none"></div>
+      <p id="warm-scope" style="font-family:'DM Mono',monospace;font-size:10px;color:#707070;margin-bottom:10px"></p>
+      <div class="warm-health" id="warm-health"></div>
+
+      <div style="margin-top:1.5rem">
+        <div class="warm-stat-label">Recent Decisions</div>
+        <div id="warm-events"></div>
+      </div>
+    </div>
   </div>
 
-  <!-- Lower row — funnel | geo | activity feed -->
-  <div class="grid grid-cols-3 gap-4">
+  </div><!-- /acc-warming -->
+  </section>
+
+  <!-- ══════════════ SECTION: OWNER'S VIEW ════════════════════════ -->
+  <section class="dash-acc" style="--card-accent:var(--d-purple)">
+  <button type="button" class="dash-acc-card"
+          aria-expanded="false" aria-controls="acc-owner" onclick="toggleAcc('owner')">
+    <span class="dash-acc-text">
+      <span class="dash-acc-title">Owner's View</span>
+      <span class="dash-acc-sub">Every campaign side by side, the leads behind each one, and what is due to go out</span>
+    </span>
+    <span class="dash-acc-chev" aria-hidden="true">▾</span>
+  </button>
+  <div class="dash-acc-body" id="acc-owner" hidden>
+
+  <div class="dash-card" style="--card-accent:var(--d-purple);margin-bottom:0.875rem">
+    <div style="display:flex;align-items:baseline;justify-content:space-between;gap:1rem;flex-wrap:wrap;margin-bottom:14px">
+      <div>
+        <h3 style="font-family:'Inter Tight',sans-serif;font-size:0.9375rem;font-weight:700;color:#151515">
+          Campaigns
+        </h3>
+        <p style="font-family:'DM Mono',monospace;font-size:10.5px;color:var(--d-muted);margin-top:4px">
+          Counted by person, not by email — a campaign that sent four times to the same
+          lead reached one lead. Click a row for the people behind it.
+        </p>
+      </div>
+      <input id="ov-search" type="search" placeholder="Filter campaigns…" oninput="renderOwnerCampaigns()"
+             style="font-family:'DM Mono',monospace;font-size:11px;padding:6px 12px;border-radius:8px;
+                    background:#f6f6f6;border:1px solid var(--d-border);color:#151515;min-width:200px">
+    </div>
+
+    <div id="ov-loading" style="font-family:'DM Mono',monospace;font-size:11px;color:var(--d-muted)">
+      Loading campaigns…
+    </div>
+
+    <div id="ov-wrap" style="display:none;overflow-x:auto">
+      <table class="ov-table">
+        <thead>
+          <tr>
+            <th class="ov-sortable" onclick="ovSort('name')"             data-ov-th="name">Drip / Campaign<span class="ov-arrow">▾</span></th>
+            <th class="ov-sortable" onclick="ovSort('leads_reached')"    data-ov-th="leads_reached">Leads Reached<span class="ov-arrow">▾</span></th>
+            <th class="ov-sortable" onclick="ovSort('leads_opened')"     data-ov-th="leads_opened">Opened<span class="ov-arrow">▾</span></th>
+            <th class="ov-sortable" onclick="ovSort('open_rate')"        data-ov-th="open_rate">Open Rate<span class="ov-arrow">▾</span></th>
+            <th class="ov-sortable" onclick="ovSort('bounced')"          data-ov-th="bounced">Bounced<span class="ov-arrow">▾</span></th>
+            <th class="ov-sortable" onclick="ovSort('replies_received')" data-ov-th="replies_received">Replies Received<span class="ov-arrow">▾</span></th>
+            <th class="ov-sortable" onclick="ovSort('reply_rate')"       data-ov-th="reply_rate">Reply Rate<span class="ov-arrow">▾</span></th>
+            <th class="ov-sortable" onclick="ovSort('ai_replies_sent')"  data-ov-th="ai_replies_sent">AI Replies Sent<span class="ov-arrow">▾</span></th>
+            <th class="ov-sortable" onclick="ovSort('meetings_booked')"  data-ov-th="meetings_booked">Meetings Booked<span class="ov-arrow">▾</span></th>
+          </tr>
+        </thead>
+        <tbody id="ov-body"></tbody>
+        <tfoot id="ov-foot"></tfoot>
+      </table>
+    </div>
+  </div>
+
+  <div class="dash-card" style="--card-accent:var(--d-purple);margin-bottom:2.5rem">
+    <div style="margin-bottom:14px">
+      <h3 style="font-family:'Inter Tight',sans-serif;font-size:0.9375rem;font-weight:700;color:#151515">
+        Upcoming Schedule
+      </h3>
+      <p style="font-family:'DM Mono',monospace;font-size:10.5px;color:var(--d-muted);margin-top:4px">
+        The date is a plan you set, not a trigger — nothing sends because of what is typed
+        here. Approved turns to Y once every email in the campaign has been signed off.
+      </p>
+    </div>
+    <div id="ov-sched-wrap" style="overflow-x:auto">
+      <table class="ov-table">
+        <thead>
+          <tr>
+            <th>Drip / Campaign</th>
+            <th>Date</th>
+            <th>Leads</th>
+            <th>Review</th>
+            <th>Approved?</th>
+          </tr>
+        </thead>
+        <tbody id="ov-sched-body"></tbody>
+        <tfoot id="ov-sched-foot"></tfoot>
+      </table>
+    </div>
+  </div>
+
+  </div><!-- /acc-owner -->
+  </section>
+
+  <!-- ══════════════ SECTION: OUTREACH PERFORMANCE ═══════════════ -->
+  <section class="dash-acc" style="--card-accent:var(--d-cyan)">
+  <button type="button" class="dash-acc-card"
+          aria-expanded="false" aria-controls="acc-outreach" onclick="toggleAcc('outreach')">
+    <span class="dash-acc-text">
+      <span class="dash-acc-title">Outreach Performance</span>
+      <span class="dash-acc-sub">Leads reached, replies, reply rate and meetings booked</span>
+    </span>
+    <span class="dash-acc-chev" aria-hidden="true">▾</span>
+  </button>
+  <div class="dash-acc-body" id="acc-outreach" hidden>
+
+  <!-- KPI Row 1 — 5 cards -->
+  <div class="kpi-grid-5" style="display:grid;grid-template-columns:repeat(5,1fr);gap:0.875rem;margin-bottom:0.875rem">
+
+    <div class="kpi-card" style="--card-accent:var(--d-cyan);--card-color:var(--d-cyan)" data-anim-card>
+      <p class="kpi-label">Leads Reached</p>
+      <p class="kpi-value" data-count-up="{{ leads_reached }}">0</p>
+      <p class="kpi-trend" style="color:var(--d-muted)">outbound sent</p>
+      <svg class="kpi-sparkline" id="spark-reached" viewBox="0 0 80 40" preserveAspectRatio="none"></svg>
+    </div>
+
+    <div class="kpi-card" style="--card-accent:var(--d-teal);--card-color:var(--d-teal)" data-anim-card>
+      <p class="kpi-label">Replies Received</p>
+      <p class="kpi-value" data-count-up="{{ replies_received }}">0</p>
+      <p class="kpi-trend" style="color:var(--d-muted)">inbound replies</p>
+      <svg class="kpi-sparkline" id="spark-replied" viewBox="0 0 80 40" preserveAspectRatio="none"></svg>
+    </div>
+
+    <div class="kpi-card" style="--card-accent:var(--d-orange);--card-color:var(--d-orange)" data-anim-card>
+      <p class="kpi-label">Reply Rate</p>
+      <p class="kpi-value" data-count-up="{{ reply_rate }}" data-suffix="%">0%</p>
+      <p class="kpi-trend" style="color:var(--d-muted)">vs leads reached</p>
+      <svg class="kpi-sparkline" id="spark-rate" viewBox="0 0 80 40" preserveAspectRatio="none"></svg>
+    </div>
+
+    <div class="kpi-card" style="--card-accent:var(--d-purple);--card-color:var(--d-purple)" data-anim-card>
+      <p class="kpi-label">AI Replies Sent</p>
+      <p class="kpi-value" data-count-up="{{ ai_replies_sent }}">0</p>
+      <p class="kpi-trend" style="color:var(--d-muted)">automated</p>
+      <svg class="kpi-sparkline" id="spark-ai" viewBox="0 0 80 40" preserveAspectRatio="none"></svg>
+    </div>
+
+    <div class="kpi-card" style="--card-accent:var(--d-red);--card-color:var(--d-red)" data-anim-card>
+      <p class="kpi-label">Meetings Booked</p>
+      <p class="kpi-value" data-count-up="{{ meetings_booked }}">0</p>
+      <p class="kpi-trend" style="color:var(--d-muted)">touchpoints</p>
+      <svg class="kpi-sparkline" id="spark-meetings" viewBox="0 0 80 40" preserveAspectRatio="none"></svg>
+    </div>
+  </div>
+
+  <!-- KPI Row 2 — 3 cards -->
+  <div class="kpi-grid-3" style="display:grid;grid-template-columns:repeat(3,1fr);gap:0.875rem;margin-bottom:2rem">
+
+    <div class="kpi-card" style="--card-accent:var(--d-cyan);--card-color:#151515" data-anim-card>
+      <p class="kpi-label">Total Contacts</p>
+      <p class="kpi-value" data-count-up="{{ contact_total }}">0</p>
+      <p class="kpi-trend" style="color:var(--d-muted)">in workspace</p>
+    </div>
+
+    <div class="kpi-card" style="--card-accent:var(--d-teal);--card-color:#151515" data-anim-card>
+      <p class="kpi-label">Active Pipeline</p>
+      <p class="kpi-value" data-count-up="{{ contact_active }}">0</p>
+      <p class="kpi-trend" style="color:var(--d-muted)">discovery → negotiation</p>
+    </div>
+
+    <div class="kpi-card" style="--card-accent:var(--d-green);--card-color:var(--d-green)" data-anim-card>
+      <p class="kpi-label">Closed Won</p>
+      <p class="kpi-value" data-count-up="{{ contact_won }}">0</p>
+      <p class="kpi-trend" style="color:var(--d-green)">✓ converted</p>
+    </div>
+  </div>
+
+  </div><!-- /acc-outreach -->
+  </section>
+
+  <!-- ══════════════ SECTION: ANALYTICS ═══════════════════════════ -->
+  <section class="dash-acc" style="--card-accent:var(--d-orange)">
+  <button type="button" class="dash-acc-card"
+          aria-expanded="false" aria-controls="acc-analytics" onclick="toggleAcc('analytics')">
+    <span class="dash-acc-text">
+      <span class="dash-acc-title">Analytics</span>
+      <span class="dash-acc-sub">Outreach volume, reply rate against benchmarks, AI activity</span>
+    </span>
+    <span class="dash-acc-chev" aria-hidden="true">▾</span>
+  </button>
+  <div class="dash-acc-body" id="acc-analytics" hidden>
+
+  <!-- Charts row — 2fr / 1fr / 1fr -->
+  <div class="chart-grid" style="display:grid;grid-template-columns:2fr 1fr 1fr;gap:1rem;margin-bottom:2rem">
+
+    <!-- Outreach Volume Bar Chart -->
+    <div class="dash-card" style="--card-accent:var(--d-cyan)">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1rem;flex-wrap:wrap;gap:0.5rem">
+        <h3 style="font-family:'Inter Tight',sans-serif;font-size:0.875rem;font-weight:700;color:#151515">Outreach Volume</h3>
+        <div style="display:flex;gap:0.875rem;align-items:center">
+          <span class="chart-label" style="display:flex;align-items:center;gap:4px">
+            <span style="width:7px;height:7px;border-radius:50%;background:#4734f7;display:inline-block;flex-shrink:0"></span>Reached
+          </span>
+          <span class="chart-label" style="display:flex;align-items:center;gap:4px">
+            <span style="width:7px;height:7px;border-radius:50%;background:#267347;display:inline-block;flex-shrink:0"></span>Replied
+          </span>
+          <span class="chart-label" style="display:flex;align-items:center;gap:4px">
+            <span style="width:7px;height:7px;border-radius:50%;background:#7357c7;display:inline-block;flex-shrink:0"></span>AI Reply
+          </span>
+        </div>
+      </div>
+      <canvas id="bar-chart" style="width:100%;height:160px;display:block"></canvas>
+    </div>
+
+    <!-- Reply Rate Gauge -->
+    <div class="dash-card" style="--card-accent:var(--d-orange)">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem">
+        <h3 style="font-family:'Inter Tight',sans-serif;font-size:0.875rem;font-weight:700;color:#151515">Reply Rate</h3>
+        {% if reply_rate < 3 %}
+        <span style="background:rgba(255,59,92,0.12);color:#b42345;border:1px solid rgba(255,59,92,0.25);border-radius:99px;font-family:'DM Mono',monospace;font-size:9px;padding:3px 8px;white-space:nowrap">⚠ Low</span>
+        {% endif %}
+      </div>
+      <div style="display:flex;justify-content:center">
+        <svg id="gauge-svg" viewBox="0 0 160 92" style="width:100%;max-width:180px;display:block;margin-bottom:0.75rem">
+          <defs>
+            <linearGradient id="gauge-grad" x1="0%" y1="0%" x2="100%" y2="0%">
+              <stop offset="0%" stop-color="#b42345"/>
+              <stop offset="100%" stop-color="#ad480d"/>
+            </linearGradient>
+          </defs>
+          <path d="M 20 80 A 60 60 0 0 1 140 80" fill="none" stroke="rgba(255,255,255,0.06)" stroke-width="10" stroke-linecap="round"/>
+          <path id="gauge-arc" d="M 20 80 A 60 60 0 0 1 140 80" fill="none" stroke="url(#gauge-grad)" stroke-width="10" stroke-linecap="round" stroke-dasharray="0 189"/>
+          <text x="80" y="70" text-anchor="middle" font-family="Syne,sans-serif" font-size="20" font-weight="800" fill="#ad480d" id="gauge-text">0%</text>
+          <text x="80" y="83" text-anchor="middle" font-family="DM Mono,monospace" font-size="7" fill="#666666" letter-spacing="1">REPLY RATE</text>
+        </svg>
+      </div>
+      <!-- Benchmark bars -->
+      <div>
+        <div style="display:flex;align-items:center;gap:0.5rem;margin-bottom:6px">
+          <span class="chart-label" style="width:60px;flex-shrink:0">Ind. avg</span>
+          <div class="funnel-bar-track"><div class="funnel-bar-fill" style="width:37.5%;background:#267347"></div></div>
+          <span class="chart-label" style="width:24px;text-align:right;flex-shrink:0">3%</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:0.5rem;margin-bottom:6px">
+          <span class="chart-label" style="width:60px;flex-shrink:0">Your rate</span>
+          <div class="funnel-bar-track">
+            <div id="benchmark-bar" class="funnel-bar-fill" style="width:0%;background:linear-gradient(90deg,#b42345,#ad480d)"></div>
+          </div>
+          <span class="chart-label" style="width:24px;text-align:right;flex-shrink:0">{{ reply_rate }}%</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:0.5rem">
+          <span class="chart-label" style="width:60px;flex-shrink:0">Top perf.</span>
+          <div class="funnel-bar-track"><div class="funnel-bar-fill" style="width:100%;background:#7357c7"></div></div>
+          <span class="chart-label" style="width:24px;text-align:right;flex-shrink:0">8%</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- AI Activity Donut -->
+    <div class="dash-card" style="--card-accent:var(--d-purple)">
+      <h3 style="font-family:'Inter Tight',sans-serif;font-size:0.875rem;font-weight:700;color:#151515;margin-bottom:0.75rem">AI Activity</h3>
+      <div style="display:flex;justify-content:center;margin-bottom:0.875rem">
+        <svg viewBox="0 0 100 100" width="110" height="110">
+          <circle cx="50" cy="50" r="35" fill="none" stroke="rgba(255,255,255,0.05)" stroke-width="14"/>
+          <circle id="donut-seg-0" cx="50" cy="50" r="35" fill="none" stroke-width="14" stroke-linecap="round"/>
+          <circle id="donut-seg-1" cx="50" cy="50" r="35" fill="none" stroke-width="14" stroke-linecap="round"/>
+          <circle id="donut-seg-2" cx="50" cy="50" r="35" fill="none" stroke-width="14" stroke-linecap="round"/>
+          <text x="50" y="47" text-anchor="middle" font-family="Syne,sans-serif" font-size="14" font-weight="800" fill="#151515" id="donut-center-num">0</text>
+          <text x="50" y="57" text-anchor="middle" font-family="DM Mono,monospace" font-size="6" fill="#666666" letter-spacing="1">AUTOMATED</text>
+        </svg>
+      </div>
+      <div id="donut-legend"></div>
+    </div>
+  </div>
+
+  </div><!-- /acc-analytics -->
+  </section>
+
+  <!-- ══════════════ SECTION: PIPELINE ════════════════════════════ -->
+  <section class="dash-acc" style="--card-accent:var(--d-green)">
+  <button type="button" class="dash-acc-card"
+          aria-expanded="false" aria-controls="acc-pipeline" onclick="toggleAcc('pipeline')">
+    <span class="dash-acc-text">
+      <span class="dash-acc-title">Pipeline</span>
+      <span class="dash-acc-sub">Lead funnel, geographic spread and the live activity feed</span>
+    </span>
+    <span class="dash-acc-chev" aria-hidden="true">▾</span>
+  </button>
+  <div class="dash-acc-body" id="acc-pipeline" hidden>
+
+  <!-- Bottom row — funnel and geography share it; the feed gets its own -->
+  <div class="bottom-grid" style="display:grid;grid-template-columns:repeat(2,1fr);gap:1rem;margin-bottom:1rem">
 
     <!-- Lead Funnel -->
-    <div class="d-card" style="animation:fadeUp .4s ease .60s both">
-      <p class="d-chart-title">Lead Funnel</p>
-      <div id="funnel-bars" class="space-y-3"></div>
+    <div class="dash-card" style="--card-accent:var(--d-cyan)">
+      <h3 style="font-family:'Inter Tight',sans-serif;font-size:0.875rem;font-weight:700;color:#151515;margin-bottom:1rem">Lead Funnel</h3>
+      <div id="funnel-bars" style="display:flex;flex-direction:column;gap:0.625rem"></div>
     </div>
 
     <!-- Geo Distribution -->
-    <div class="d-card" style="animation:fadeUp .4s ease .65s both">
-      <p class="d-chart-title">Top Locations</p>
-      <div id="geo-bars" class="space-y-3"></div>
-    </div>
-
-    <!-- Live Activity Feed -->
-    <div class="d-card" style="animation:fadeUp .4s ease .70s both">
-      <p class="d-chart-title">Live Activity</p>
-      <div id="activity-feed" class="space-y-3"></div>
+    <div class="dash-card" style="--card-accent:var(--d-green)">
+      <h3 style="font-family:'Inter Tight',sans-serif;font-size:0.875rem;font-weight:700;color:#151515;margin-bottom:1rem">Geo Distribution</h3>
+      <div id="geo-bars" style="display:flex;flex-direction:column;gap:0.625rem;margin-bottom:1rem"></div>
+      <div style="border-radius:8px;overflow:hidden;background:rgba(0,0,0,0.25)">
+        <svg viewBox="0 0 280 110" style="width:100%;display:block;opacity:0.65">
+          <!-- Simplified continent blobs -->
+          <path d="M 28 42 Q 50 32 72 38 Q 88 34 108 44 Q 98 56 78 58 Q 56 60 38 55 Z" fill="rgba(0,212,255,0.07)" stroke="rgba(0,212,255,0.18)" stroke-width="0.6"/>
+          <path d="M 118 36 Q 160 25 192 34 Q 202 42 196 56 Q 174 63 148 58 Q 126 52 118 43 Z" fill="rgba(0,212,255,0.07)" stroke="rgba(0,212,255,0.18)" stroke-width="0.6"/>
+          <path d="M 198 38 Q 222 28 248 36 Q 258 48 250 60 Q 232 68 212 60 Q 199 52 198 40 Z" fill="rgba(0,212,255,0.07)" stroke="rgba(0,212,255,0.18)" stroke-width="0.6"/>
+          <path d="M 130 64 Q 156 58 172 74 Q 164 88 148 90 Q 134 86 130 74 Z" fill="rgba(0,212,255,0.07)" stroke="rgba(0,212,255,0.18)" stroke-width="0.6"/>
+          <path d="M 66 64 Q 80 60 90 70 Q 86 80 76 82 Q 64 80 66 66 Z" fill="rgba(0,212,255,0.07)" stroke="rgba(0,212,255,0.18)" stroke-width="0.6"/>
+          <!-- US dot -->
+          <circle cx="78" cy="46" r="3" fill="#4734f7" opacity="0.9"/>
+          <circle cx="78" cy="46" r="5" fill="none" stroke="#4734f7" stroke-width="0.8" opacity="0.5">
+            <animate attributeName="r" values="3;9" dur="2s" repeatCount="indefinite"/>
+            <animate attributeName="opacity" values="0.5;0" dur="2s" repeatCount="indefinite"/>
+          </circle>
+          <!-- Europe dot -->
+          <circle cx="150" cy="43" r="3" fill="#7357c7" opacity="0.9"/>
+          <circle cx="150" cy="43" r="5" fill="none" stroke="#7357c7" stroke-width="0.8" opacity="0.5">
+            <animate attributeName="r" values="3;9" dur="2s" begin="0.6s" repeatCount="indefinite"/>
+            <animate attributeName="opacity" values="0.5;0" dur="2s" begin="0.6s" repeatCount="indefinite"/>
+          </circle>
+          <!-- Canada dot -->
+          <circle cx="65" cy="36" r="2.5" fill="#ad480d" opacity="0.9"/>
+          <circle cx="65" cy="36" r="4" fill="none" stroke="#ad480d" stroke-width="0.8" opacity="0.5">
+            <animate attributeName="r" values="2.5;8" dur="2.5s" begin="1.2s" repeatCount="indefinite"/>
+            <animate attributeName="opacity" values="0.5;0" dur="2.5s" begin="1.2s" repeatCount="indefinite"/>
+          </circle>
+          <!-- Other/Asia dot -->
+          <circle cx="228" cy="44" r="2.5" fill="#267347" opacity="0.9"/>
+          <circle cx="228" cy="44" r="4" fill="none" stroke="#267347" stroke-width="0.8" opacity="0.5">
+            <animate attributeName="r" values="2.5;8" dur="3s" begin="1.8s" repeatCount="indefinite"/>
+            <animate attributeName="opacity" values="0.5;0" dur="3s" begin="1.8s" repeatCount="indefinite"/>
+          </circle>
+        </svg>
+      </div>
     </div>
 
   </div>
 
-  <!-- ═══ PIPELINE TABLES ══════════════════════════════════════════════════════ -->
-  <div id="pane-contacts" style="padding-top:8px">
-
-    <div class="flex items-center justify-between mb-4">
-      <h2 style="font-size:1rem;font-weight:700;color:var(--d-text)">Pipeline Overview</h2>
+  <!-- Live Activity Feed — its own row. Squeezed into a third of the width it
+       could show six lines with their subjects cut off, which is a decoration of
+       a feed rather than a record of what happened. -->
+  <div class="dash-card" style="--card-accent:var(--d-teal);margin-bottom:2.5rem">
+    <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;margin-bottom:12px">
+      <div class="live-dot"></div>
+      <h3 style="font-family:'Inter Tight',sans-serif;font-size:0.875rem;font-weight:700;color:#151515">Live Feed</h3>
+      <span id="feed-count" style="font-family:'DM Mono',monospace;font-size:10px;color:var(--d-muted)"></span>
+      <input id="feed-search" type="search" placeholder="Search name or subject…"
+             oninput="renderFeed()"
+             style="margin-left:auto;font-family:'DM Mono',monospace;font-size:11px;padding:5px 11px;
+                    border-radius:8px;background:#f6f6f6;border:1px solid var(--d-border);
+                    color:#151515;min-width:210px">
     </div>
+    <div class="feed-chips" id="feed-chips"></div>
+    <div class="feed-scroll" id="activity-feed"></div>
+  </div>
 
+  </div><!-- /acc-pipeline -->
+  </section>
+
+  <!-- ══════════════ SECTION: CAMPAIGN PERFORMANCE ═══════════════ -->
+  <section class="dash-acc" style="--card-accent:var(--d-purple)">
+  <button type="button" class="dash-acc-card"
+          aria-expanded="false" aria-controls="acc-ab" onclick="toggleAcc('ab')">
+    <span class="dash-acc-text">
+      <span class="dash-acc-title">Campaign A/B Performance</span>
+      <span class="dash-acc-sub">Variant comparison by reply, open and booking rate</span>
+    </span>
+    <span class="dash-acc-chev" aria-hidden="true">▾</span>
+  </button>
+  <div class="dash-acc-body" id="acc-ab" hidden>
+
+  <!-- Summary stat tiles -->
+  <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:1rem;margin-bottom:1rem">
+    <div class="dash-card" style="--card-accent:var(--d-cyan)">
+      <div style="font-family:'DM Mono',monospace;font-size:9px;text-transform:uppercase;letter-spacing:.14em;color:var(--d-muted);margin-bottom:6px">Active A/B Tests</div>
+      <div id="ab-active-count" style="font-family:'Inter Tight',sans-serif;font-size:28px;font-weight:800;color:var(--d-cyan)">—</div>
+    </div>
+    <div class="dash-card" style="--card-accent:var(--d-orange)">
+      <div style="font-family:'DM Mono',monospace;font-size:9px;text-transform:uppercase;letter-spacing:.14em;color:var(--d-muted);margin-bottom:6px">Pending Significance</div>
+      <div id="ab-pending-sig" style="font-family:'Inter Tight',sans-serif;font-size:28px;font-weight:800;color:var(--d-orange)">—</div>
+    </div>
+    <div class="dash-card" style="--card-accent:var(--d-purple)">
+      <div style="font-family:'DM Mono',monospace;font-size:9px;text-transform:uppercase;letter-spacing:.14em;color:var(--d-muted);margin-bottom:6px">Auto-Winner Events (30d)</div>
+      <div id="ab-winner-events" style="font-family:'Inter Tight',sans-serif;font-size:28px;font-weight:800;color:var(--d-purple)">—</div>
+    </div>
+  </div>
+
+  <!-- Per-campaign grouped bar chart -->
+  <div class="dash-card" id="ab-chart-card" style="--card-accent:var(--d-cyan);display:none">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px">
+      <span style="font-family:'Inter Tight',sans-serif;font-size:14px;font-weight:600">Variant Comparison</span>
+      <div style="display:flex;gap:4px" id="ab-metric-toggle">
+        <button class="ab-metric-btn active" onclick="setAbMetric('reply_rate',this)">Reply Rate</button>
+        <button class="ab-metric-btn" onclick="setAbMetric('open_rate',this)">Open Rate</button>
+        <button class="ab-metric-btn" onclick="setAbMetric('booking_rate',this)">Booking Rate</button>
+      </div>
+    </div>
+    <div class="ab-tabs" id="ab-campaign-tabs"></div>
+    <canvas id="abChart" height="70"></canvas>
+    <p id="ab-empty" style="display:none;font-family:'DM Mono',monospace;font-size:11px;
+       color:var(--d-muted);text-align:center;padding:24px 0">
+      No variants in this campaign yet.
+    </p>
+  </div>
+
+  </div><!-- /acc-ab -->
+  </section>
+
+  <!-- ══════════════ SECTION: CONTACTS ════════════════════════════ -->
+  <div class="dash-section-label">Contacts</div>
+
+  <div id="pane-contacts">
     {% for stage in contact_stages %}
-    <section class="mb-6" data-stage-section="{{ stage.key }}">
+    <section class="mb-6">
       <div class="flex items-center justify-between mb-2">
         <div class="flex items-center gap-2">
           <span class="{{ stage.badge }}">{{ stage.label }}</span>
-          <span class="text-sm" data-stage-count="{{ stage.key }}" style="color:var(--text-tertiary)">{{ stage.count }} contact{{ stage.count|pluralize }}</span>
+          <span class="text-sm" style="color:var(--text-tertiary)">{{ stage.count }} contact{{ stage.count|pluralize }}</span>
         </div>
         <div class="flex items-center gap-2">
-          <a href="/contacts/{{ stage.key }}/" data-stage-viewall="{{ stage.key }}"
-             style="font-size:.75rem;font-weight:600;color:var(--cyan);opacity:.8;transition:opacity 150ms;text-decoration:none;{% if not stage.count %}display:none{% endif %}"
-             onmouseenter="this.style.opacity='1'" onmouseleave="this.style.opacity='.8'">View all {{ stage.count }} &rarr;</a>
+          {% if stage.count > 0 %}
+          <a href="/contacts/{{ stage.key }}/" style="font-size:0.75rem;font-weight:600;color:var(--cyan);opacity:0.8;transition:opacity 150ms ease;text-decoration:none;" onmouseenter="this.style.opacity='1'" onmouseleave="this.style.opacity='0.8'">View all {{ stage.count }} &rarr;</a>
+          {% endif %}
           <button onclick="openAddModal('contact','{{ stage.key }}')" class="wvvy-btn-add">+ Add</button>
         </div>
       </div>
       <div class="wvvy-card overflow-hidden">
-        <div id="fb-c-{{ stage.key }}" class="px-4 py-2.5 flex flex-wrap gap-3 items-center min-h-[48px]"
-             style="border-bottom:1px solid var(--border-subtle);{% if not stage.records %}display:none{% endif %}"></div>
-        <div id="table-wrap-c-{{ stage.key }}" class="overflow-x-auto"{% if not stage.records %} style="display:none"{% endif %}>
+        {% if stage.records %}
+        <div id="fb-c-{{ stage.key }}" class="px-4 py-2.5 flex flex-wrap gap-3 items-center min-h-[48px]" style="border-bottom:1px solid var(--border-subtle)"></div>
+        <div class="overflow-x-auto">
           <table id="tbl-c-{{ stage.key }}" class="w-full text-sm whitespace-nowrap"
                  data-init-table data-filter-bar="fb-c-{{ stage.key }}"
-                 data-dropdown-cols="1,7" data-dropdown-labels="Heat,Industry">
+                 data-dropdown-cols="5,6,7,8" data-dropdown-labels="Industry,Source,Owner,Heat">
             <thead>
               <tr class="text-left" style="background:var(--bg-card);border-bottom:1px solid var(--border-subtle)">
-                <th class="px-4 py-2.5 wvvy-section-label" style="font-size:.6875rem">Name</th>
-                <th class="px-4 py-2.5 wvvy-section-label" style="font-size:.6875rem">Heat</th>
-                <th class="px-4 py-2.5 wvvy-section-label" style="font-size:.6875rem">Company</th>
-                <th class="px-4 py-2.5 wvvy-section-label" style="font-size:.6875rem">Phone</th>
-                <th class="px-4 py-2.5 wvvy-section-label text-center" style="font-size:.6875rem">Called</th>
-                <th class="px-4 py-2.5 wvvy-section-label" style="font-size:.6875rem">Call Notes</th>
-                <th class="px-4 py-2.5 wvvy-section-label" style="font-size:.6875rem">Location</th>
-                <th class="px-4 py-2.5 wvvy-section-label" style="font-size:.6875rem">Industry</th>
-                <th class="px-4 py-2.5 wvvy-section-label" style="font-size:.6875rem">Move to</th>
+                <th class="px-4 py-2.5 wvvy-section-label" style="font-size:0.6875rem">Name</th>
+                <th class="px-4 py-2.5 wvvy-section-label" style="font-size:0.6875rem">Company</th>
+                <th class="px-4 py-2.5 wvvy-section-label" style="font-size:0.6875rem">Role / Title</th>
+                <th class="px-4 py-2.5 wvvy-section-label" style="font-size:0.6875rem">LinkedIn</th>
+                <th class="px-4 py-2.5 wvvy-section-label" style="font-size:0.6875rem">Location</th>
+                <th class="px-4 py-2.5 wvvy-section-label" style="font-size:0.6875rem">Industry</th>
+                <th class="px-4 py-2.5 wvvy-section-label" style="font-size:0.6875rem">Source</th>
+                <th class="px-4 py-2.5 wvvy-section-label" style="font-size:0.6875rem">Owner</th>
+                <th class="px-4 py-2.5 wvvy-section-label" style="font-size:0.6875rem">Heat</th>
               </tr>
             </thead>
-            <tbody id="tbody-c-{{ stage.key }}" class="divide-y" style="border-color:var(--border-subtle)">
+            <tbody class="divide-y" style="border-color:var(--border-subtle)">
               {% for c in stage.records %}
-              <tr class="wvvy-tr-hover transition-colors" data-contact-pk="{{ c.pk }}">
+              <tr class="wvvy-tr-hover transition-colors">
                 <td class="px-4 py-2.5 font-medium">
-                  <a href="/contact/{{ c.id }}/"
-                     style="color:var(--text-primary);font-weight:500;text-decoration:none"
+                  <a href="{% url 'contact_detail' c.pk %}"
+                     style="color:var(--text-primary);font-weight:500;text-decoration:none;"
                      onmouseenter="this.style.color='var(--cyan)'" onmouseleave="this.style.color='var(--text-primary)'">{{ c.name }}</a>
                 </td>
-                <td class="px-4 py-2.5"><span class="inline-flex px-2 py-0.5 rounded-full text-xs font-semibold {{ c.heat_badge }}">{{ c.get_heat_display }}</span></td>
                 <td class="px-4 py-2.5" style="color:var(--text-secondary)">{{ c.company|default:"—" }}</td>
-                <td class="px-4 py-2.5">
-                  {% if c.phone %}
-                  <a href="tel:{{ c.phone }}" data-raw-phone="{{ c.phone }}"
-                     style="color:var(--cyan);text-decoration:none;font-family:'JetBrains Mono',monospace;font-size:.75rem"
-                     onmouseenter="this.style.opacity='.7'" onmouseleave="this.style.opacity='1'">{{ c.phone }}</a>
-                  {% else %}<span style="color:var(--text-tertiary)">—</span>{% endif %}
-                </td>
-                <td class="px-4 py-2.5 text-center">
-                  <input type="checkbox" id="called-{{ c.pk }}" {% if c.called %}checked{% endif %}
-                         onchange="toggleCalled({{ c.pk }}, this)"
-                         style="width:15px;height:15px;accent-color:#00ffcc;cursor:pointer">
-                </td>
-                <td class="px-4 py-2.5" style="max-width:180px">
-                  {% if c.call_notes %}
-                  <span class="call-notes-preview" data-pk="{{ c.pk }}" data-notes="{{ c.call_notes|escapejs }}"
-                        style="font-size:.75rem;color:var(--text-secondary);cursor:pointer;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
-                        onclick="openCallNotes({{ c.pk }}, this)" title="{{ c.call_notes }}">{{ c.call_notes|truncatechars:50 }}</span>
-                  {% else %}
-                  <span class="call-notes-preview" data-pk="{{ c.pk }}" data-notes=""
-                        style="font-size:.75rem;color:var(--text-tertiary);cursor:pointer"
-                        onclick="openCallNotes({{ c.pk }}, this)">+ Add note</span>
-                  {% endif %}
-                </td>
+                <td class="px-4 py-2.5" style="color:var(--text-secondary)">{{ c.role|default:"—" }}</td>
+                <td class="px-4 py-2.5">{% if c.linkedin %}<a href="{{ c.linkedin }}" target="_blank" style="color:var(--cyan);opacity:0.8;text-decoration:none" onmouseenter="this.style.opacity='1'" onmouseleave="this.style.opacity='0.8'">View</a>{% else %}<span style="color:var(--text-tertiary)">—</span>{% endif %}</td>
                 <td class="px-4 py-2.5" style="color:var(--text-tertiary)">{{ c.location|default:"—" }}</td>
                 <td class="px-4 py-2.5" style="color:var(--text-tertiary)">{{ c.industry|default:"—" }}</td>
-                <td class="px-4 py-2.5" data-no-search>
-                  <select onchange="changeContactStage({{ c.pk }}, this)"
-                          style="font-size:.6875rem;font-weight:600;background:transparent;border:1px solid var(--border-subtle);border-radius:6px;color:var(--text-tertiary);cursor:pointer;outline:none;padding:3px 6px;max-width:130px">
-                    {% for val, label in stage_choices %}<option value="{{ val }}"{% if c.stage == val %} selected{% endif %}>{{ label }}</option>{% endfor %}
-                  </select>
-                </td>
+                <td class="px-4 py-2.5"><span class="wvvy-badge wvvy-badge-muted">{{ c.get_source_display|default:"—" }}</span></td>
+                <td class="px-4 py-2.5" style="color:var(--text-secondary)">{{ c.relationship_owner|default:"—" }}</td>
+                <td class="px-4 py-2.5"><span class="inline-flex px-2 py-0.5 rounded-full text-xs font-semibold {{ c.heat_badge }}">{{ c.get_heat_display }}</span></td>
               </tr>
               {% endfor %}
             </tbody>
           </table>
         </div>
-        <div id="empty-c-{{ stage.key }}" class="px-6 py-6 text-center"{% if stage.records %} style="display:none"{% endif %}>
-          <p class="text-sm" style="color:var(--text-tertiary)">No {{ stage.label|lower }} contacts.
-            <button onclick="openAddModal('contact','{{ stage.key }}')" style="color:var(--cyan);text-decoration:underline">Add one</button>.
-          </p>
+        {% else %}
+        <div class="px-6 py-6 text-center">
+          <p class="text-sm" style="color:var(--text-tertiary)">No {{ stage.label|lower }} contacts. <button onclick="openAddModal('contact','{{ stage.key }}')" style="color:var(--cyan);text-decoration:underline">Add one</button>.</p>
         </div>
+        {% endif %}
       </div>
+      {% if stage.key == 'hopper' and hopper_stats %}{% include 'crm/_start_campaign.html' %}{% endif %}
     </section>
     {% endfor %}
-
-  </div><!-- /pane-contacts -->
-
+  </div>
 </main>
 
-<!-- Add Record Modal -->
+<!-- ══════════════ ADD RECORD MODAL ══════════════════════════════ -->
 <div id="add-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4">
   <div class="absolute inset-0 bg-black/80 backdrop-blur-md" onclick="closeAddModal()"></div>
   <div class="relative wvvy-modal-panel w-full max-w-lg max-h-[90vh] overflow-y-auto">
     <div class="flex items-center justify-between px-6 py-4" style="border-bottom:1px solid var(--border-subtle)">
       <h2 id="modal-title" class="text-base font-bold" style="color:var(--text-primary)">Add Contact</h2>
-      <button onclick="closeAddModal()" class="wvvy-btn-ghost" style="padding:.25rem .5rem;border:none">
+      <button onclick="closeAddModal()" class="wvvy-btn-ghost" style="padding:0.25rem 0.5rem;border:none">
         <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
         </svg>
@@ -349,10 +1051,6 @@
         <div>
           <label class="block text-xs font-semibold mb-1.5" style="color:var(--text-tertiary)">Email</label>
           <input name="email" type="email" placeholder="email@company.com" class="wvvy-input"/>
-        </div>
-        <div>
-          <label class="block text-xs font-semibold mb-1.5" style="color:var(--text-tertiary)">Phone</label>
-          <input name="phone" type="tel" placeholder="+1 (555) 000-0000" class="wvvy-input"/>
         </div>
         <div>
           <label class="block text-xs font-semibold mb-1.5" style="color:var(--text-tertiary)">Company</label>
@@ -398,12 +1096,13 @@
           <label class="block text-xs font-semibold mb-1.5" style="color:var(--text-tertiary)">Notes</label>
           <textarea name="notes" rows="2" placeholder="Any additional context…" class="wvvy-input resize-none"></textarea>
         </div>
-        <div class="col-span-2" id="contact-template-row" style="display:none">
+        <div class="col-span-2" id="contact-campaign-row" style="display:none">
           <label class="block text-xs font-semibold mb-1.5" style="color:var(--text-tertiary)">
-            Outreach Template <span class="font-normal ml-1" style="color:var(--text-tertiary)">(sent automatically)</span>
+            Campaign
+            <span class="font-normal ml-1" style="color:var(--text-tertiary)">(variant email sent automatically)</span>
           </label>
-          <select name="template_id" id="contact-template-select" class="wvvy-input">
-            <option value="">— Use default template —</option>
+          <select name="campaign_id" id="contact-campaign-select" class="wvvy-input">
+            <option value="">No campaign — use default outreach</option>
           </select>
         </div>
       </div>
@@ -419,504 +1118,1132 @@
 
 {% block extra_js %}
 <script>
-const _emailTemplates  = {{ email_templates_json|safe }};
-const _weeklyData      = {{ weekly_data_json|safe }};
-const _aiDonut         = {{ ai_donut_json|safe }};
-const _activityFeed    = {{ activity_feed_json|safe }};
-const _geoData         = {{ geo_data_json|safe }};
-const _funnelData      = {{ funnel_data_json|safe }};
+  // ── Data from Django ──────────────────────────────────────────────────────
+  const _weeklyData  = {{ weekly_data_json|safe }};
+  const _replyRate   = {{ reply_rate }};
+  const _aiDonut     = {{ ai_donut_json|safe }};
+  const _funnelData  = {{ funnel_data_json|safe }};
+  const _geoData     = {{ geo_data_json|safe }};
+  const _feedData    = {{ activity_feed_json|safe }};
+  const _activeCampaigns = {{ active_campaigns_json|safe }};
 
-// ── Count-up animation ────────────────────────────────────────────────────────
-function countUp(el) {
-  const target = parseInt(el.dataset.target, 10) || 0;
-  if (target === 0) { el.dataset.done = '1'; return; }
-  const dur  = 1200;
-  const start = performance.now();
-  const suffix = el.innerHTML.replace(/^\d+/, '');
-  function step(now) {
-    const t = Math.min((now - start) / dur, 1);
-    const ease = 1 - Math.pow(1 - t, 3);
-    el.innerHTML = Math.round(ease * target) + suffix;
-    if (t < 1) requestAnimationFrame(step);
-    else el.dataset.done = '1';
+  // ── Time range selector (UI only) ─────────────────────────────────────────
+  function setRange(btn, range) {
+    document.querySelectorAll('.range-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
   }
-  requestAnimationFrame(step);
-}
 
-document.querySelectorAll('.d-num[data-target]').forEach(el => {
-  const obs = new IntersectionObserver(entries => {
-    if (entries[0].isIntersecting && !el.dataset.done) { countUp(el); obs.disconnect(); }
-  }, { threshold: 0.3 });
-  obs.observe(el);
-});
+  // ── Collapsible sections ──────────────────────────────────────────────────
+  // Warming opens by default and the analytics below it stay folded, so the page
+  // lands on the ramp — the one thing that needs looking at daily — rather than
+  // on a screen of charts nobody scrolled past.
+  const ACC_DEFAULT = {warming: true, owner: false, outreach: false,
+                       analytics: false, pipeline: false, ab: false};
+  const ACC_KEYS  = Object.keys(ACC_DEFAULT);
+  const ACC_STORE = 'wvvy.dash.sections';
 
-// ── Sparklines ────────────────────────────────────────────────────────────────
-function drawSparkline(svgId, values, color) {
-  const svg = document.getElementById(svgId);
-  if (!svg || !values || values.length < 2) return;
-  const W   = svg.getBoundingClientRect().width || 180;
-  const H   = 28;
-  const max = Math.max(...values, 1);
-  const pts = values.map((v, i) => {
-    const x = (i / (values.length - 1)) * W;
-    const y = H - 2 - (v / max) * (H - 6);
-    return `${x.toFixed(1)},${y.toFixed(1)}`;
-  });
-  const fill = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
-  fill.setAttribute('points', `0,${H} ${pts.join(' ')} ${W},${H}`);
-  fill.setAttribute('fill', color);
-  fill.setAttribute('fill-opacity', '0.12');
-  svg.appendChild(fill);
-  const line = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
-  line.setAttribute('points', pts.join(' '));
-  line.setAttribute('fill', 'none');
-  line.setAttribute('stroke', color);
-  line.setAttribute('stroke-width', '1.5');
-  line.setAttribute('stroke-linejoin', 'round');
-  line.setAttribute('stroke-linecap', 'round');
-  svg.appendChild(line);
-}
+  // What needs redrawing the first time a panel is revealed. A canvas measured
+  // inside a display:none parent has no width, so whatever was drawn before the
+  // first expand was drawn into nothing. Only the canvas-backed charts care —
+  // the sparklines, gauge and donut are SVG with fixed viewBoxes.
+  // Owner's View is fetched rather than redrawn: it costs a request, so it waits
+  // until someone opens the section, and does not repeat once loaded.
+  const ACC_REDRAW = {
+    analytics: () => drawBarChart(),
+    ab:        () => { if (_abChart) _abChart.resize(); },
+    owner:     () => loadOwnerView(),
+  };
 
-const wkRates  = _weeklyData.map(w => w.reached > 0 ? Math.round(w.replied / w.reached * 100) : 0);
-drawSparkline('spark-reached',  _weeklyData.map(w => w.reached), '#00e5cc');
-drawSparkline('spark-replies',  _weeklyData.map(w => w.replied), '#4f8ef7');
-drawSparkline('spark-rate',     wkRates,                         '#00e5cc');
-drawSparkline('spark-calls',    _weeklyData.map(w => w.calls),   '#00e5cc');
-drawSparkline('spark-meetings', _weeklyData.map(w => w.ai),      '#8b5cf6');
+  // Stored as a key → open map rather than a list of the open ones, because a
+  // list cannot tell "warming was closed on purpose" from "nothing saved yet",
+  // and warming is the section whose default is open.
+  function accState() {
+    const state = {...ACC_DEFAULT};
+    let raw = null;
+    try { raw = JSON.parse(localStorage.getItem(ACC_STORE)); } catch (e) {}
 
-// ── Outreach Volume bar chart ─────────────────────────────────────────────────
-(function drawBarChart() {
-  const svg   = document.getElementById('chart-bar');
-  if (!svg) return;
-  const W     = svg.getBoundingClientRect().width || 260;
-  const H     = 110;
-  const padT  = 6, padB = 22, padL = 4, padR = 4;
-  const innerH = H - padT - padB;
-  const innerW = W - padL - padR;
-  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    if (Array.isArray(raw)) {
+      // Saved before warming could fold, so it says nothing about warming — nor
+      // about any section added since, which keeps its own default.
+      ['outreach', 'analytics', 'pipeline', 'ab'].forEach(key => {
+        state[key] = raw.includes(key);
+      });
+    } else if (raw && typeof raw === 'object') {
+      ACC_KEYS.forEach(key => {
+        if (typeof raw[key] === 'boolean') state[key] = raw[key];
+      });
+    }
+    return state;
+  }
 
-  const maxVal = Math.max(..._weeklyData.map(w => Math.max(w.reached, w.replied)), 1);
-  const n      = _weeklyData.length;
-  const grpW   = innerW / n;
-  const bW     = Math.min(grpW * 0.32, 13);
-  const gap    = 2;
+  function accApply(key, open) {
+    const body = document.getElementById('acc-' + key);
+    const head = document.querySelector('[aria-controls="acc-' + key + '"]');
+    if (!body || !head) return;
+    body.hidden = !open;
+    head.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
 
-  _weeklyData.forEach((w, i) => {
-    const gx = padL + i * grpW + grpW / 2;
+  function toggleAcc(key) {
+    const state = accState();
+    state[key] = !state[key];
+    try { localStorage.setItem(ACC_STORE, JSON.stringify(state)); } catch (e) {}
+    accApply(key, state[key]);
+    if (state[key] && ACC_REDRAW[key]) ACC_REDRAW[key]();
+  }
 
-    function makeBar(val, x, color) {
-      const bH  = Math.max((val / maxVal) * innerH, val > 0 ? 2 : 0);
-      const by  = padT + innerH - bH;
-      const r   = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-      r.setAttribute('x', (x - bW / 2).toFixed(1));
-      r.setAttribute('y', by.toFixed(1));
-      r.setAttribute('width', bW);
-      r.setAttribute('height', bH.toFixed(1) || 0);
-      r.setAttribute('fill', color);
-      r.setAttribute('rx', 2);
-      r.setAttribute('fill-opacity', '.85');
-      svg.appendChild(r);
+  // Applied at parse time rather than on load, so a section the user left open is
+  // already visible when the charts are first drawn and needs no redraw at all.
+  (() => {
+    const state = accState();
+    ACC_KEYS.forEach(key => accApply(key, state[key]));
+  })();
+
+  // ── Count-up animation ────────────────────────────────────────────────────
+  function countUp(el, target, suffix, duration) {
+    const isFloat = !Number.isInteger(target);
+    const start = performance.now();
+    const tick = (now) => {
+      const t    = Math.min((now - start) / duration, 1);
+      const ease = 1 - Math.pow(1 - t, 3);
+      const val  = target * ease;
+      el.textContent = (isFloat ? val.toFixed(1) : Math.round(val)) + (suffix || '');
+      if (t < 1) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }
+
+  // ── Sparkline helper ──────────────────────────────────────────────────────
+  function drawSparkline(svgId, data, color) {
+    const svg = document.getElementById(svgId);
+    if (!svg) return;
+    const vals = data.length ? data : [0];
+    const max  = Math.max(...vals, 1);
+    const w = 80, h = 40, pad = 4;
+    const n = vals.length;
+    const xs = vals.map((_, i) => pad + (n > 1 ? (i / (n - 1)) * (w - pad * 2) : w / 2));
+    const ys = vals.map(v => h - pad - (v / max) * (h - pad * 2));
+    const line = xs.map((x, i) => `${i === 0 ? 'M' : 'L'}${x.toFixed(1)} ${ys[i].toFixed(1)}`).join(' ');
+    const fill = `${line} L${xs[n-1].toFixed(1)} ${h} L${xs[0].toFixed(1)} ${h} Z`;
+    const gid  = `sg-${svgId}`;
+    svg.innerHTML = `
+      <defs>
+        <linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="${color}" stop-opacity="0.28"/>
+          <stop offset="100%" stop-color="${color}" stop-opacity="0"/>
+        </linearGradient>
+      </defs>
+      <path d="${fill}" fill="url(#${gid})"/>
+      <path d="${line}" fill="none" stroke="${color}" stroke-width="1.5"
+            stroke-linecap="round" stroke-linejoin="round"
+            style="stroke-dasharray:1000;stroke-dashoffset:1000;animation:drawLine 1.5s ease forwards"/>`;
+  }
+
+  // ── Bar chart (Canvas) ────────────────────────────────────────────────────
+  function drawBarChart() {
+    const canvas = document.getElementById('bar-chart');
+    if (!canvas || !canvas.getContext) return;
+    const dpr  = window.devicePixelRatio || 1;
+    const cw   = canvas.offsetWidth;
+    const ch   = 160;
+    canvas.width  = cw * dpr;
+    canvas.height = ch * dpr;
+    const ctx = canvas.getContext('2d');
+    ctx.scale(dpr, dpr);
+
+    const data = _weeklyData;
+    if (!data.length) return;
+    const maxVal = Math.max(...data.flatMap(d => [d.reached, d.replied, d.ai]), 1);
+    const padL = 6, padR = 6, padT = 8, padB = 26;
+    const chartW = cw - padL - padR;
+    const chartH = ch - padT - padB;
+    const groupW = chartW / data.length;
+    const barW   = Math.max(Math.floor(groupW * 0.2), 4);
+    const barGap = Math.max(Math.floor(groupW * 0.04), 1);
+    const colors = ['#4734f7', '#267347', '#7357c7'];
+
+    // Grid lines
+    ctx.strokeStyle = 'rgba(255,255,255,0.04)';
+    ctx.lineWidth   = 1;
+    for (let i = 0; i <= 4; i++) {
+      const y = padT + chartH - (i / 4) * chartH;
+      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + chartW, y); ctx.stroke();
     }
 
-    makeBar(w.reached, gx - gap / 2 - bW / 2, '#00e5cc');
-    makeBar(w.replied, gx + gap / 2 + bW / 2, '#4f8ef7');
-
-    const lbl = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-    lbl.setAttribute('x', gx.toFixed(1));
-    lbl.setAttribute('y', H - 6);
-    lbl.setAttribute('text-anchor', 'middle');
-    lbl.setAttribute('fill', '#64748b');
-    lbl.setAttribute('font-size', 8.5);
-    lbl.setAttribute('font-family', 'DM Sans, system-ui, sans-serif');
-    lbl.textContent = w.week;
-    svg.appendChild(lbl);
-  });
-})();
-
-// ── Reply Rate gauge ──────────────────────────────────────────────────────────
-(function drawGauge() {
-  const svg  = document.getElementById('chart-gauge');
-  if (!svg) return;
-  const rate = {{ reply_rate }};
-  const cx = 80, cy = 90, r = 52;
-
-  const bgArc = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-  bgArc.setAttribute('d', `M ${cx - r} ${cy} A ${r} ${r} 0 0 1 ${cx + r} ${cy}`);
-  bgArc.setAttribute('fill', 'none');
-  bgArc.setAttribute('stroke', 'rgba(255,255,255,.06)');
-  bgArc.setAttribute('stroke-width', 10);
-  bgArc.setAttribute('stroke-linecap', 'round');
-  svg.appendChild(bgArc);
-
-  if (rate > 0) {
-    const safeRate  = Math.min(rate, 99.9);
-    const endRad    = (180 + (safeRate / 100) * 180) * Math.PI / 180;
-    const ex        = cx + r * Math.cos(endRad);
-    const ey        = cy + r * Math.sin(endRad);
-    const largeArc  = 0;
-    const fgArc     = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    fgArc.setAttribute('d', `M ${cx - r} ${cy} A ${r} ${r} 0 ${largeArc} 1 ${ex.toFixed(2)} ${ey.toFixed(2)}`);
-    fgArc.setAttribute('fill', 'none');
-    fgArc.setAttribute('stroke', '#00e5cc');
-    fgArc.setAttribute('stroke-width', 10);
-    fgArc.setAttribute('stroke-linecap', 'round');
-    svg.appendChild(fgArc);
-  }
-})();
-
-// ── AI Activity donut ─────────────────────────────────────────────────────────
-(function drawDonut() {
-  const svg    = document.getElementById('chart-donut');
-  if (!svg) return;
-  const legend = document.getElementById('donut-legend');
-  const colors = ['#00e5cc', '#4f8ef7', '#f43f5e'];
-  const labels = ['Auto Sent', 'Approved', 'Rejected'];
-  const vals   = [_aiDonut.auto, _aiDonut.approved, _aiDonut.manual];
-  const total  = vals.reduce((a, b) => a + b, 0);
-  const circ   = 2 * Math.PI * 35;
-
-  if (total === 0) {
-    const empty = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-    empty.setAttribute('cx', 50); empty.setAttribute('cy', 50); empty.setAttribute('r', 35);
-    empty.setAttribute('fill', 'none');
-    empty.setAttribute('stroke', 'rgba(255,255,255,.06)');
-    empty.setAttribute('stroke-width', 16);
-    svg.appendChild(empty);
-  } else {
-    let offset = 0;
-    vals.forEach((val, i) => {
-      const len = (val / total) * circ;
-      const c   = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-      c.setAttribute('cx', 50); c.setAttribute('cy', 50); c.setAttribute('r', 35);
-      c.setAttribute('fill', 'none');
-      c.setAttribute('stroke', colors[i]);
-      c.setAttribute('stroke-width', 16);
-      c.setAttribute('stroke-dasharray', `${len.toFixed(2)} ${circ.toFixed(2)}`);
-      c.setAttribute('stroke-dashoffset', (-offset).toFixed(2));
-      c.setAttribute('transform', 'rotate(-90 50 50)');
-      svg.appendChild(c);
-      offset += len;
+    const isLast = data.length - 1;
+    data.forEach((d, gi) => {
+      const groupX = padL + gi * groupW + (groupW - (barW * 3 + barGap * 2)) / 2;
+      [d.reached, d.replied, d.ai].forEach((v, bi) => {
+        const barH = Math.max((v / maxVal) * chartH, v > 0 ? 2 : 0);
+        const x    = groupX + bi * (barW + barGap);
+        const y    = padT + chartH - barH;
+        ctx.fillStyle = colors[bi] + (gi === isLast ? 'ff' : 'b0');
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(x, y, barW, barH, [2, 2, 0, 0]);
+        else ctx.rect(x, y, barW, barH);
+        ctx.fill();
+      });
+      // Week label
+      ctx.fillStyle    = '#666666';
+      ctx.font         = `9px "DM Mono", monospace`;
+      ctx.textAlign    = 'center';
+      ctx.textBaseline = 'top';
+      const labelX = padL + gi * groupW + groupW / 2;
+      ctx.fillText(d.label, labelX, padT + chartH + 8);
     });
-  }
 
-  const txt = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-  txt.setAttribute('x', 50); txt.setAttribute('y', 55);
-  txt.setAttribute('text-anchor', 'middle');
-  txt.setAttribute('fill', '#e2e8f0');
-  txt.setAttribute('font-size', 15);
-  txt.setAttribute('font-family', 'DM Mono, monospace');
-  txt.setAttribute('font-weight', 500);
-  txt.textContent = total;
-  svg.appendChild(txt);
-
-  vals.forEach((val, i) => {
-    const div = document.createElement('div');
-    div.style.cssText = 'display:flex;align-items:center;gap:6px';
-    div.innerHTML = `<span style="width:8px;height:8px;border-radius:50%;background:${colors[i]};flex-shrink:0"></span>
-      <span>${labels[i]}: <strong style="color:#e2e8f0">${val}</strong></span>`;
-    legend.appendChild(div);
-  });
-})();
-
-// ── Lead Funnel bars ──────────────────────────────────────────────────────────
-(function drawFunnel() {
-  const container = document.getElementById('funnel-bars');
-  if (!container || !_funnelData.length) return;
-  const maxCount  = Math.max(..._funnelData.map(d => d.count), 1);
-  _funnelData.forEach(d => {
-    const pct  = Math.round((d.count / maxCount) * 100);
-    const div  = document.createElement('div');
-    div.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
-        <span style="font-size:.6875rem;color:var(--d-muted);font-family:var(--d-sans)">${d.label}</span>
-        <span style="font-size:.6875rem;font-family:var(--d-mono);color:var(--d-text)">${d.count}</span>
-      </div>
-      <div style="height:5px;background:rgba(255,255,255,.05);border-radius:99px;overflow:hidden">
-        <div style="height:100%;width:0;background:var(--d-cyan);border-radius:99px;transition:width 1s cubic-bezier(.4,0,.2,1)"
-             data-pct="${pct}"></div>
-      </div>`;
-    container.appendChild(div);
-  });
-  requestAnimationFrame(() => requestAnimationFrame(() => {
-    container.querySelectorAll('[data-pct]').forEach(el => {
-      el.style.width = el.dataset.pct + '%';
+    // Trend line over "reached" values
+    const reachPts = data.map((d, i) => {
+      const groupX = padL + i * groupW + (groupW - (barW * 3 + barGap * 2)) / 2;
+      return { x: groupX + barW * 1.5, y: padT + chartH - (d.reached / maxVal) * chartH };
     });
-  }));
-})();
-
-// ── Geo Distribution bars ─────────────────────────────────────────────────────
-(function drawGeo() {
-  const container = document.getElementById('geo-bars');
-  if (!container) return;
-  if (!_geoData.length) {
-    container.innerHTML = '<p style="font-size:.75rem;color:var(--d-muted)">No location data yet.</p>';
-    return;
+    ctx.setLineDash([3, 4]);
+    ctx.strokeStyle = 'rgba(0,212,255,0.25)';
+    ctx.lineWidth   = 1;
+    ctx.beginPath();
+    reachPts.forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y));
+    ctx.stroke();
+    ctx.setLineDash([]);
   }
-  const maxCount = Math.max(..._geoData.map(d => d.count), 1);
-  _geoData.forEach(d => {
-    const pct  = Math.round((d.count / maxCount) * 100);
-    const div  = document.createElement('div');
-    div.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
-        <span style="font-size:.6875rem;color:var(--d-muted);font-family:var(--d-sans);max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${d.location}</span>
-        <span style="font-size:.6875rem;font-family:var(--d-mono);color:var(--d-text)">${d.count}</span>
-      </div>
-      <div style="height:5px;background:rgba(255,255,255,.05);border-radius:99px;overflow:hidden">
-        <div style="height:100%;width:0;background:var(--d-blue);border-radius:99px;transition:width 1s cubic-bezier(.4,0,.2,1)"
-             data-pct="${pct}"></div>
-      </div>`;
-    container.appendChild(div);
-  });
-  requestAnimationFrame(() => requestAnimationFrame(() => {
-    container.querySelectorAll('[data-pct]').forEach(el => {
-      el.style.width = el.dataset.pct + '%';
+
+  // ── Gauge ─────────────────────────────────────────────────────────────────
+  function drawGauge() {
+    const totalLen = Math.PI * 60; // arc from (20,80) to (140,80), r=60
+    const pct    = Math.min(Math.max(_replyRate / 100, 0), 1);
+    const arcEl  = document.getElementById('gauge-arc');
+    const textEl = document.getElementById('gauge-text');
+    if (arcEl)  arcEl.setAttribute('stroke-dasharray', `${totalLen * pct} ${totalLen}`);
+    if (textEl) textEl.textContent = `${_replyRate}%`;
+    // Benchmark bar for "your rate" (scaled: 8% = 100%)
+    const bar = document.getElementById('benchmark-bar');
+    if (bar) bar.style.width = `${Math.min(_replyRate / 8 * 100, 100)}%`;
+  }
+
+  // ── Donut ─────────────────────────────────────────────────────────────────
+  function drawDonut() {
+    const r     = 35;
+    const circ  = 2 * Math.PI * r;
+    const segs  = [
+      { id: 'donut-seg-0', count: _aiDonut.approved, color: '#7357c7', label: 'AI Sent' },
+      { id: 'donut-seg-1', count: _aiDonut.pending,  color: '#4734f7', label: 'Pending' },
+      { id: 'donut-seg-2', count: _aiDonut.rejected, color: '#ad480d', label: 'Rejected' },
+    ];
+    const total  = segs.reduce((s, g) => s + g.count, 0) || 1;
+    let   angle  = -90;
+    segs.forEach(seg => {
+      const dashLen = (seg.count / total) * circ;
+      const el = document.getElementById(seg.id);
+      if (el) {
+        el.setAttribute('stroke', seg.color);
+        el.setAttribute('stroke-dasharray', `${dashLen} ${circ - dashLen}`);
+        el.setAttribute('transform', `rotate(${angle} 50 50)`);
+      }
+      angle += (seg.count / total) * 360;
     });
-  }));
-})();
+    const center = document.getElementById('donut-center-num');
+    if (center) center.textContent = _aiDonut.approved;
 
-// ── Live Activity Feed ────────────────────────────────────────────────────────
-(function renderActivityFeed() {
-  const container = document.getElementById('activity-feed');
-  if (!container) return;
-  if (!_activityFeed.length) {
-    container.innerHTML = '<p style="font-size:.75rem;color:var(--d-muted)">No activity yet.</p>';
-    return;
+    const legend = document.getElementById('donut-legend');
+    if (legend) {
+      legend.innerHTML = segs.map(s => `
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px">
+          <div style="display:flex;align-items:center;gap:6px">
+            <span style="width:7px;height:7px;border-radius:50%;background:${s.color};display:inline-block;flex-shrink:0"></span>
+            <span style="font-family:'DM Mono',monospace;font-size:10px;color:#666666">${s.label}</span>
+          </div>
+          <span style="font-family:'DM Mono',monospace;font-size:10px;font-weight:500;color:${s.color}">${s.count}</span>
+        </div>`).join('');
+    }
   }
-  const icons = {
-    email_out:  { color: '#00e5cc', label: '↑' },
-    email_in:   { color: '#4f8ef7', label: '↓' },
-    touchpoint: { color: '#f59e0b', label: '·' },
+
+  // ── Funnel bars ───────────────────────────────────────────────────────────
+  function renderFunnel() {
+    const el = document.getElementById('funnel-bars');
+    if (!el) return;
+    const max = Math.max(..._funnelData.map(f => f.count), 1);
+    el.innerHTML = _funnelData.map(f => `
+      <div style="display:flex;align-items:center;gap:0.5rem">
+        <span style="font-family:'Inter Tight',sans-serif;font-size:11px;font-weight:600;color:#151515;width:76px;flex-shrink:0">${f.label}</span>
+        <div class="funnel-bar-track">
+          <div class="funnel-bar-fill" style="width:${Math.round(f.count/max*100)}%;background:${f.color}"></div>
+        </div>
+        <span style="font-family:'DM Mono',monospace;font-size:10px;color:#666666;width:26px;text-align:right;flex-shrink:0">${f.count}</span>
+      </div>`).join('');
+  }
+
+  // ── Geo bars ──────────────────────────────────────────────────────────────
+  function renderGeo() {
+    const el = document.getElementById('geo-bars');
+    if (!el) return;
+    el.innerHTML = _geoData.map(g => `
+      <div style="display:flex;align-items:center;gap:0.5rem">
+        <span style="font-family:'DM Mono',monospace;font-size:10px;color:#666666;width:88px;flex-shrink:0">${g.label}</span>
+        <div class="geo-bar-track">
+          <div class="geo-bar-fill" style="width:${g.pct}%;background:${g.color}"></div>
+        </div>
+        <span style="font-family:'DM Mono',monospace;font-size:10px;color:${g.color};width:28px;text-align:right;flex-shrink:0">${g.pct}%</span>
+      </div>`).join('');
+  }
+
+  // ── Activity feed ─────────────────────────────────────────────────────────
+  const FEED_KINDS = {
+    email_out:   { color: '#4734f7', verb: 'sent email' },
+    email_in:    { color: '#7357c7', verb: 'replied' },
+    log_call:    { color: '#267347', verb: 'call logged' },
+    log_email:   { color: '#4734f7', verb: 'email logged' },
+    log_meeting: { color: '#ad480d', verb: 'meeting logged' },
+    log_other:   { color: '#267347', verb: 'activity logged' },
   };
-  function relTime(isoStr) {
-    const diff = Math.floor((Date.now() - new Date(isoStr)) / 1000);
-    if (diff < 60)   return 'just now';
-    if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
-    if (diff < 86400)return `${Math.floor(diff / 3600)}h ago`;
-    return `${Math.floor(diff / 86400)}d ago`;
+
+  // Grouped rather than one chip per kind: "email logged" and "sent email" are
+  // the same question being asked of the feed, and eight chips is a filter bar
+  // you have to read before you can use it.
+  const FEED_FILTERS = [
+    {key: 'all',      label: 'All',       kinds: null},
+    {key: 'outbound', label: 'Emails',    kinds: ['email_out', 'log_email']},
+    {key: 'replies',  label: 'Replies',   kinds: ['email_in']},
+    {key: 'calls',    label: 'Calls',     kinds: ['log_call']},
+    {key: 'meetings', label: 'Meetings',  kinds: ['log_meeting']},
+    {key: 'other',    label: 'Other',     kinds: ['log_other']},
+  ];
+
+  let _feedFilter = 'all';
+
+  function setFeedFilter(key) {
+    _feedFilter = key;
+    renderFeed();
   }
-  _activityFeed.forEach((item, idx) => {
-    const ic  = icons[item.type] || icons.touchpoint;
-    const div = document.createElement('div');
-    div.style.cssText = `display:flex;align-items:flex-start;gap:10px;animation:fadeUp .3s ease ${(idx * 0.06).toFixed(2)}s both`;
-    div.innerHTML = `
-      <span style="position:relative;flex-shrink:0;margin-top:2px">
-        <span style="display:block;width:8px;height:8px;border-radius:50%;background:${ic.color}"></span>
-        <span style="position:absolute;inset:0;border-radius:50%;background:${ic.color};animation:dPing 2s ease ${(idx * 0.3).toFixed(1)}s infinite"></span>
-      </span>
-      <div style="min-width:0">
-        <p style="font-size:.75rem;color:var(--d-text);font-family:var(--d-sans);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(item.name)}</p>
-        <p style="font-size:.6875rem;color:var(--d-muted)">${escHtml(item.label)} · ${relTime(item.ts)}</p>
-      </div>`;
-    container.appendChild(div);
-  });
-})();
 
-// ── Add modal ─────────────────────────────────────────────────────────────────
-function openAddModal(modelType, stage) {
-  document.getElementById('modal-title').textContent = 'Add Contact';
-  document.getElementById('add-submit').textContent  = 'Add Contact';
-  document.getElementById('fields-contact').classList.remove('hidden');
-
-  const sel = document.getElementById('contact-stage-select');
-  if (sel && stage) {
-    const opt = sel.querySelector(`option[value="${stage}"]`);
-    if (opt) opt.selected = true;
+  function _feedMatches(item, filter, query) {
+    const kinds = (FEED_FILTERS.find(f => f.key === filter) || {}).kinds;
+    if (kinds && !kinds.includes(item.kind)) return false;
+    if (!query) return true;
+    return (item.contact + ' ' + item.text).toLowerCase().includes(query);
   }
-  const tmplRow = document.getElementById('contact-template-row');
-  const isCold  = stage === 'cold_lead';
-  tmplRow.style.display = isCold ? '' : 'none';
-  if (isCold) _populateTemplateSelect();
 
-  const stageSelect = document.getElementById('contact-stage-select');
-  if (stageSelect) {
-    stageSelect.onchange = function() {
-      const cold = this.value === 'cold_lead';
-      tmplRow.style.display = cold ? '' : 'none';
-      if (cold) _populateTemplateSelect();
-    };
+  // Today's entries show a time and older ones show a date. A feed of bare
+  // clock times reads as though everything happened this morning.
+  function _feedWhen(iso) {
+    if (!iso) return '';
+    let when;
+    try { when = new Date(iso); } catch (e) { return ''; }
+    if (isNaN(when)) return '';
+    const time = when.toLocaleTimeString('en-US', {hour: 'numeric', minute: '2-digit', hour12: true});
+    const today = new Date();
+    const sameDay = when.toDateString() === today.toDateString();
+    if (sameDay) return time;
+    return when.toLocaleDateString('en-US', {month: 'short', day: 'numeric'}) + ' · ' + time;
   }
-  document.getElementById('add-modal').classList.remove('hidden');
-  document.querySelector('#fields-contact input')?.focus();
-}
 
-function _populateTemplateSelect() {
-  const sel = document.getElementById('contact-template-select');
-  sel.innerHTML = '<option value="">— Use default template —</option>';
-  _emailTemplates.forEach(t => {
-    const opt = document.createElement('option');
-    opt.value = t.id;
-    opt.textContent = t.name + (t.is_default ? ' (default)' : '');
-    sel.appendChild(opt);
-  });
-}
+  function renderFeed() {
+    const el = document.getElementById('activity-feed');
+    if (!el) return;
 
-function closeAddModal() {
-  document.getElementById('add-modal').classList.add('hidden');
-  document.getElementById('add-form').reset();
-}
+    const search = document.getElementById('feed-search');
+    const query = (search ? search.value : '').trim().toLowerCase();
 
-function submitAddForm(e) {
-  e.preventDefault();
-  const btn  = document.getElementById('add-submit');
-  const data = Object.fromEntries(new FormData(document.getElementById('add-form')).entries());
-  if ('first_name' in data || 'last_name' in data) {
-    data.name = [data.first_name, data.last_name].filter(Boolean).join(' ').trim();
-    delete data.first_name; delete data.last_name;
+    document.getElementById('feed-chips').innerHTML = FEED_FILTERS.map(f => {
+      const n = _feedData.filter(item => _feedMatches(item, f.key, query)).length;
+      return `<button type="button" class="feed-chip${_feedFilter === f.key ? ' active' : ''}"
+                      onclick="setFeedFilter('${f.key}')">${f.label}<span class="feed-chip-n">${n}</span></button>`;
+    }).join('');
+
+    const rows = _feedData.filter(item => _feedMatches(item, _feedFilter, query));
+
+    const count = document.getElementById('feed-count');
+    if (count) {
+      count.textContent = rows.length === _feedData.length
+        ? `last ${_feedData.length} events`
+        : `${rows.length} of ${_feedData.length} events`;
+    }
+
+    if (!rows.length) {
+      el.innerHTML = `<p class="feed-empty">${_feedData.length
+        ? 'Nothing here matches that.' : 'No recent activity'}</p>`;
+      return;
+    }
+
+    el.innerHTML = rows.map(item => {
+      const cfg = FEED_KINDS[item.kind] || { color: '#4734f7', verb: item.kind };
+      // A feed entry is about somebody, so it opens them. Without a contact
+      // there is nowhere to go and the row stays a row.
+      const tag = item.contact_id ? 'a' : 'div';
+      const href = item.contact_id ? ` href="/contact/${item.contact_id}/"` : '';
+      return `
+        <${tag} class="feed-row"${href}>
+          <div class="ping-dot" style="background:${cfg.color};color:${cfg.color};margin-top:3px"></div>
+          <div class="feed-line">
+            <p style="font-size:11px;color:#151515;line-height:1.4;margin:0">
+              <strong style="color:${cfg.color}">${escHtml(item.contact)}</strong>
+              <span style="color:#666666"> ${cfg.verb}</span>
+            </p>
+            <p class="feed-text">${escHtml(item.text)}</p>
+          </div>
+          <span class="feed-when">${_feedWhen(item.ts)}</span>
+        </${tag}>`;
+    }).join('');
   }
-  btn.disabled = true; btn.textContent = 'Saving…';
-  fetch('/api/create/contact/', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrf() },
-    body: JSON.stringify(data),
-  })
+
+  // ── Card stagger animation ─────────────────────────────────────────────────
+  function animateCards() {
+    document.querySelectorAll('[data-anim-card]').forEach((card, i) => {
+      card.style.opacity   = '0';
+      card.style.transform = 'translateY(16px)';
+      setTimeout(() => {
+        card.style.transition = 'opacity 0.5s ease, transform 0.5s ease';
+        card.style.opacity    = '1';
+        card.style.transform  = 'translateY(0)';
+      }, i * 50);
+    });
+  }
+
+  // ── Init ──────────────────────────────────────────────────────────────────
+  function initDashboard() {
+    const reachData = _weeklyData.map(d => d.reached);
+    const replyData = _weeklyData.map(d => d.replied);
+    const aiData    = _weeklyData.map(d => d.ai);
+    const rateData  = _weeklyData.map(d => d.reached > 0 ? +(d.replied / d.reached * 100).toFixed(1) : 0);
+
+    drawSparkline('spark-reached',  reachData, '#4734f7');
+    drawSparkline('spark-replied',  replyData, '#267347');
+    drawSparkline('spark-rate',     rateData,  '#ad480d');
+    drawSparkline('spark-ai',       aiData,    '#7357c7');
+    drawSparkline('spark-meetings', reachData.map(v => Math.round(v * 0.04)), '#b42345');
+
+    // Left open from a previous visit, so it has to load without a click.
+    if (!document.getElementById('acc-owner').hidden) loadOwnerView();
+
+    drawBarChart();
+    drawGauge();
+    drawDonut();
+    renderFunnel();
+    renderGeo();
+    renderFeed();
+    animateCards();
+
+    // Count-up on all KPI values
+    document.querySelectorAll('[data-count-up]').forEach(el => {
+      const target = parseFloat(el.dataset.countUp);
+      const suffix = el.dataset.suffix || '';
+      countUp(el, target, suffix, 1200);
+    });
+  }
+
+  window.addEventListener('load', initDashboard);
+
+  // ── Campaign A/B chart ────────────────────────────────────────────────────
+  let _abData     = null;
+  let _abChart    = null;
+  let _abMetric   = 'reply_rate';
+  let _abCampaign = 'all';
+  const AB_COLORS = ['#4734f7','#267347','#7357c7','#ad480d','#267347'];
+
+  fetch('/api/campaigns/dashboard-stats/')
     .then(r => r.json())
-    .then(res => {
-      if (res.error) { showToast(res.error, true); return; }
-      const emailMsg = res.email_status ? ` · email: ${res.email_status}` : '';
-      showToast(`${res.name} added${emailMsg}`);
-      closeAddModal();
-      setTimeout(() => location.reload(), 800);
+    .then(d => {
+      document.getElementById('ab-active-count').textContent  = d.active_ab_tests;
+      document.getElementById('ab-pending-sig').textContent   = d.variants_pending_significance;
+      document.getElementById('ab-winner-events').textContent = d.auto_winner_events_30d;
+
+      if (!d.campaigns || d.campaigns.length === 0) return;
+      _abData = d.campaigns;
+      document.getElementById('ab-chart-card').style.display = '';
+      _buildAbTabs();
+      _drawAbChart();
     })
-    .catch(() => showToast('Failed to save', true))
-    .finally(() => { btn.disabled = false; btn.textContent = 'Save'; });
-}
+    .catch(() => {});
 
-// ── Called toggle ─────────────────────────────────────────────────────────────
-function toggleCalled(pk, checkbox) {
-  const prev = checkbox.checked;
-  fetch(`/api/contact/${pk}/called/`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrf() },
-    body: JSON.stringify({ called: prev }),
-  })
-  .then(r => r.json())
-  .then(res => { if (!res.ok) { checkbox.checked = !prev; showToast('Failed to update', true); } })
-  .catch(() => { checkbox.checked = !prev; showToast('Failed to update', true); });
-}
+  // ── Owner's View ──────────────────────────────────────────────────────────
+  let _ovData    = null;
+  let _ovLoading = false;
+  let _ovSortKey = 'leads_reached';
+  let _ovSortDir = -1;             // -1 busiest first, which is what the table is for
+  const _ovOpen  = {};             // campaign id → owner filter currently shown
 
-// ── Call notes inline editor ──────────────────────────────────────────────────
-function openCallNotes(pk, el) {
-  const current = el.dataset.notes || '';
-  const input   = document.createElement('textarea');
-  input.value   = current;
-  input.rows    = 2;
-  input.style.cssText = 'width:100%;font-size:.75rem;background:var(--bg-card);color:var(--text-primary);border:1px solid var(--border-subtle);border-radius:6px;padding:4px 6px;resize:none;font-family:inherit';
-  el.replaceWith(input);
-  input.focus();
+  function loadOwnerView() {
+    if (_ovData || _ovLoading) return;
+    _ovLoading = true;
+    fetch('/api/owner-view/')
+      .then(r => r.json())
+      .then(d => {
+        _ovData = d;
+        document.getElementById('ov-loading').style.display = 'none';
+        document.getElementById('ov-wrap').style.display    = '';
+        renderOwnerCampaigns();
+        renderOwnerSchedule();
+      })
+      .catch(() => {
+        document.getElementById('ov-loading').textContent =
+          'Could not load campaigns. Reload the page to try again.';
+      })
+      .finally(() => { _ovLoading = false; });
+  }
 
-  function save() {
-    const newVal = input.value.trim();
-    fetch(`/api/contact/${pk}/call-notes/`, {
+  function ovSort(key) {
+    // Names read best A→Z on a first click and numbers read best highest-first,
+    // because nobody opens this table looking for the campaign that reached the
+    // fewest people.
+    if (_ovSortKey === key) _ovSortDir = -_ovSortDir;
+    else { _ovSortKey = key; _ovSortDir = key === 'name' ? 1 : -1; }
+    renderOwnerCampaigns();
+  }
+
+  function _ovNum(n) {
+    return n === 0 ? '<span class="ov-dim">0</span>' : n.toLocaleString();
+  }
+
+  function renderOwnerCampaigns() {
+    if (!_ovData) return;
+    const q = (document.getElementById('ov-search').value || '').trim().toLowerCase();
+    const rows = _ovData.campaigns.filter(c => !q || c.name.toLowerCase().includes(q));
+
+    rows.sort((a, b) => {
+      const x = a[_ovSortKey], y = b[_ovSortKey];
+      const cmp = typeof x === 'string' ? x.localeCompare(y) : (x - y);
+      return cmp * _ovSortDir;
+    });
+
+    document.querySelectorAll('[data-ov-th]').forEach(th => {
+      const on = th.dataset.ovTh === _ovSortKey;
+      th.classList.toggle('ov-on', on);
+      if (on) th.querySelector('.ov-arrow').textContent = _ovSortDir === 1 ? '▴' : '▾';
+    });
+
+    const body = document.getElementById('ov-body');
+    if (!rows.length) {
+      body.innerHTML = '<tr><td colspan="9" class="ov-empty">' +
+        (q ? 'No campaign matches that.' : 'No campaigns yet.') + '</td></tr>';
+      document.getElementById('ov-foot').innerHTML = '';
+      return;
+    }
+
+    body.innerHTML = rows.map(c => {
+      const open = _ovOpen[c.id] !== undefined;
+      return `
+        <tr class="ov-row${open ? ' ov-open' : ''}" onclick="ovToggleRow(${c.id})">
+          <td><span class="ov-caret">▸</span> <span class="ov-name">${escHtml(c.name)}</span></td>
+          <td>${_ovNum(c.leads_reached)}</td>
+          <td>${_ovNum(c.leads_opened)}</td>
+          <td>${c.open_rate ? c.open_rate + '%' : '<span class="ov-dim">0%</span>'}</td>
+          <td>${_ovNum(c.bounced)}</td>
+          <td>${_ovNum(c.replies_received)}</td>
+          <td>${c.reply_rate ? c.reply_rate + '%' : '<span class="ov-dim">0%</span>'}</td>
+          <td>${_ovNum(c.ai_replies_sent)}</td>
+          <td>${_ovNum(c.meetings_booked)}</td>
+        </tr>
+        <tr class="ov-detail" id="ov-detail-${c.id}"${open ? '' : ' hidden'}>
+          <td colspan="9"><div class="ov-detail-inner" id="ov-detail-inner-${c.id}"></div></td>
+        </tr>`;
+    }).join('');
+
+    // Rebuilding the table threw away the panels, so anything open is redrawn.
+    Object.keys(_ovOpen).forEach(id => {
+      if (document.getElementById('ov-detail-inner-' + id)) ovLoadLeads(+id, _ovOpen[id]);
+    });
+
+    const t = _ovData.totals;
+    document.getElementById('ov-foot').innerHTML = `
+      <tr class="ov-total">
+        <td>${t.campaigns} campaign${t.campaigns === 1 ? '' : 's'}</td>
+        <td>${t.leads_reached.toLocaleString()}</td>
+        <td>${t.leads_opened.toLocaleString()}</td>
+        <td>${t.open_rate}%</td>
+        <td>${t.bounced.toLocaleString()}</td>
+        <td>${t.replies_received.toLocaleString()}</td>
+        <td>${t.reply_rate}%</td>
+        <td>${t.ai_replies_sent.toLocaleString()}</td>
+        <td>${t.meetings_booked.toLocaleString()}</td>
+      </tr>`;
+  }
+
+  function ovToggleRow(id) {
+    if (_ovOpen[id] !== undefined) delete _ovOpen[id];
+    else _ovOpen[id] = '';
+    renderOwnerCampaigns();
+  }
+
+  function ovSetOwner(id, owner) {
+    _ovOpen[id] = owner;
+    ovLoadLeads(id, owner);
+  }
+
+  function _ovOwnerBar(id, active) {
+    const owners = (_ovData && _ovData.owners) || [];
+    // The name travels in a data attribute rather than inside the onclick string:
+    // quoting a name into a quoted attribute ends the attribute, and the button
+    // silently stops working — which looks exactly like a filter that matched
+    // nothing.
+    const btn = (value, label) =>
+      `<button type="button" class="ov-owner-btn${active === value ? ' active' : ''}"
+               data-ov-owner="${escHtml(value)}"
+               onclick="event.stopPropagation();ovSetOwner(${id}, this.dataset.ovOwner)"
+       >${escHtml(label)}</button>`;
+    return '<div class="ov-owner-bar">' +
+      btn('', 'All') +
+      owners.map(o => btn(o, o)).join('') +
+      btn('unassigned', 'Unassigned') +
+      '</div>';
+  }
+
+  function ovLoadLeads(id, owner) {
+    const box = document.getElementById('ov-detail-inner-' + id);
+    if (!box) return;
+    const row = document.getElementById('ov-detail-' + id);
+    if (row) row.hidden = false;
+
+    box.innerHTML = _ovOwnerBar(id, owner) +
+      '<div class="ov-empty">Loading leads…</div>';
+
+    fetch('/api/owner-view/campaign/' + id + '/leads/?owner=' + encodeURIComponent(owner || ''))
+      .then(r => r.json())
+      .then(d => {
+        if (_ovOpen[id] !== owner) return;   // a different filter was clicked meanwhile
+        box.innerHTML = _ovOwnerBar(id, owner) + _ovLeadTable(d, owner);
+      })
+      .catch(() => {
+        box.innerHTML = _ovOwnerBar(id, owner) +
+          '<div class="ov-empty">Could not load the leads for this campaign.</div>';
+      });
+  }
+
+  function _ovLeadTable(d, owner) {
+    if (!d.leads.length) {
+      return '<div class="ov-empty">' + (owner
+        ? 'Nobody in this campaign is assigned to that owner yet.'
+        : 'This campaign has not sent to anyone yet.') + '</div>';
+    }
+
+    const rows = d.leads.map(l => `
+      <tr>
+        <td><a class="ov-lead-link" href="/contact/${l.id}/" onclick="event.stopPropagation()"
+        >${escHtml(l.name || 'Unnamed')}</a>${l.company ? ' <span class="ov-dim">· ' + escHtml(l.company) + '</span>' : ''}</td>
+        <td>${l.emails_sent}${l.bounced ? ' <span class="ov-dim" title="Permanent bounce — this address is suppressed">bounced</span>' : ''}</td>
+        <td${l.last_opened ? ` title="Last opened ${escHtml(new Date(l.last_opened).toLocaleString())}"` : ''}>${
+          l.opens ? l.opens : '<span class="ov-dim">0</span>'}</td>
+        <td>${l.replies ? l.replies : '<span class="ov-dim">0</span>'}</td>
+        <td>${l.reply_rate ? l.reply_rate + '%' : '<span class="ov-dim">0%</span>'}</td>
+        <td>${l.score}<span class="ov-dim" style="margin-left:7px">${escHtml(l.heat)}</span></td>
+        <td class="ov-lead-contact" style="text-align:left">${escHtml(l.email || '')}${
+          l.email && l.phone ? ' <span class="ov-dim">·</span> ' : ''}${escHtml(l.phone || '')}</td>
+      </tr>`).join('');
+
+    const capped = d.total > d.leads.length
+      ? `<p style="font-family:'DM Mono',monospace;font-size:10px;color:#707070;margin-top:10px">
+           Showing the ${d.leads.length} busiest of ${d.total.toLocaleString()} leads.</p>`
+      : '';
+
+    return `<div class="ov-lead-scroll"><table class="ov-table">
+        <thead><tr>
+          <th>Person</th><th>E-mails Sent</th><th>Opens</th><th>Replies</th>
+          <th>Reply Rate</th><th>Lead Score</th>
+          <th class="ov-lead-contact" style="text-align:left">Contact</th>
+        </tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div>${capped}`;
+  }
+
+  function renderOwnerSchedule() {
+    if (!_ovData) return;
+
+    // Dated campaigns first and in date order, undated ones after: the table is a
+    // schedule, and a campaign with no date is not on it yet.
+    const rows = [..._ovData.campaigns].sort((a, b) => {
+      if (a.send_on && b.send_on) return a.send_on.localeCompare(b.send_on);
+      if (a.send_on) return -1;
+      if (b.send_on) return 1;
+      return a.name.localeCompare(b.name);
+    });
+
+    const body = document.getElementById('ov-sched-body');
+    if (!rows.length) {
+      body.innerHTML = '<tr><td colspan="5" class="ov-empty">No campaigns yet.</td></tr>';
+      return;
+    }
+
+    body.innerHTML = rows.map(c => `
+      <tr>
+        <td><span class="ov-name">${escHtml(c.name)}</span></td>
+        <td><input type="date" class="ov-date-input" value="${c.send_on || ''}"
+                   onchange="ovSaveDate(${c.id}, this)"></td>
+        <td>${c.queued ? c.queued.toLocaleString() : '<span class="ov-dim">0</span>'}</td>
+        <td><a class="ov-lead-link" href="/campaigns/${c.id}/">Click-into</a></td>
+        <td><span class="ov-pill ${c.approved ? 'ov-yes' : 'ov-no'}">${c.approved ? 'Y' : 'N'}</span>
+            <span class="ov-dim" style="margin-left:6px">${
+              c.variants_total
+                ? c.variants_approved + ' of ' + c.variants_total
+                : 'no emails'}</span></td>
+      </tr>`).join('');
+
+    const queued = rows.reduce((n, c) => n + c.queued, 0);
+    document.getElementById('ov-sched-foot').innerHTML = `
+      <tr class="ov-total">
+        <td>${rows.length} campaign${rows.length === 1 ? '' : 's'}</td>
+        <td>${rows.filter(c => c.send_on).length} dated</td>
+        <td>${queued.toLocaleString()}</td>
+        <td></td>
+        <td>${rows.filter(c => c.approved).length} approved</td>
+      </tr>`;
+  }
+
+  function ovSaveDate(id, input) {
+    fetch('/api/campaigns/' + id + '/send-date/', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrf() },
-      body: JSON.stringify({ call_notes: newVal }),
+      headers: {'Content-Type': 'application/json', 'X-CSRFToken': getCsrf()},
+      body: JSON.stringify({send_on: input.value}),
     })
-    .then(r => r.json())
-    .then(res => {
-      if (res.ok) {
-        const span = document.createElement('span');
-        span.className     = 'call-notes-preview';
-        span.dataset.pk    = pk;
-        span.dataset.notes = newVal;
-        span.onclick = function() { openCallNotes(pk, this); };
-        span.style.cssText = `font-size:.75rem;cursor:pointer;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:180px;color:${newVal ? 'var(--text-secondary)' : 'var(--text-tertiary)'}`;
-        span.textContent   = newVal ? newVal.substring(0, 50) + (newVal.length > 50 ? '…' : '') : '+ Add note';
-        span.title         = newVal;
-        input.replaceWith(span);
-        if (newVal) showToast('Note saved');
-      } else {
-        showToast('Failed to save note', true);
-        input.focus();
-      }
-    })
-    .catch(() => { showToast('Failed to save note', true); input.focus(); });
+      .then(r => r.json().then(d => ({ok: r.ok, d})))
+      .then(({ok, d}) => {
+        if (!ok) { showToast(d.error || 'Could not save that date', true); return; }
+        const campaign = _ovData.campaigns.find(c => c.id === id);
+        if (campaign) campaign.send_on = d.send_on;
+        showToast(d.send_on ? 'Send date saved' : 'Send date cleared');
+      })
+      .catch(() => showToast('Could not save that date', true));
   }
 
-  input.addEventListener('blur', save);
-  input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); save(); } });
-}
+  // ── Domain warming ────────────────────────────────────────────────────────
+  let _warmData     = null;
+  let _warmCampaign = 'all';
 
-document.addEventListener('keydown', e => { if (e.key === 'Escape') closeAddModal(); });
+  // Wording lives here, thresholds come from the API. The server owns the numbers
+  // so the panel cannot show a limit the ramp is not actually enforcing.
+  const WARM_GATES = [
+    { key: 'bounce',      label: 'Hard bounces',    count: 'bounced',      rate: 'bounce_rate' },
+    { key: 'complaint',   label: 'Spam complaints', count: 'complained',   rate: 'complaint_rate' },
+    { key: 'unsubscribe', label: 'Opt-outs',        count: 'unsubscribed', rate: 'unsubscribe_rate' },
+  ];
+  const WARM_STATUS = {
+    ramping:  ['Ramping',     'var(--d-teal)',   'climbing on schedule'],
+    holding:  ['Holding',     'var(--d-orange)', 'not advancing'],
+    cruising: ['Full volume', 'var(--d-green)',  'top of the ladder'],
+    paused:   ['Paused',      'var(--d-muted)',  'no ramp running'],
+  };
+  const WARM_EVENTS = {
+    started:      ['Started',      'var(--d-cyan)'],
+    advanced:     ['Stepped up',   'var(--d-teal)'],
+    held:         ['Held',         'var(--d-orange)'],
+    stepped_back: ['Stepped down', 'var(--d-red)'],
+    cruise:       ['Full volume',  'var(--d-green)'],
+  };
 
-// ── Stage changer ─────────────────────────────────────────────────────────────
-function changeContactStage(pk, selectEl) {
-  const newStage  = selectEl.value;
-  const row       = document.querySelector(`[data-contact-pk="${pk}"]`);
-  if (!row) return;
-  const fromTbody = row.closest('tbody');
-  if (!fromTbody) return;
-  const fromStage = fromTbody.id.replace('tbody-c-', '');
-  if (fromStage === newStage) return;
+  function warmPct(x) { return (x * 100).toFixed(2) + '%'; }
 
-  fetch(`/api/update/contact/${pk}/`, {
-    method:  'PATCH',
-    headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrf() },
-    body:    JSON.stringify({ stage: newStage }),
-  })
-  .then(r => r.json())
-  .then(res => {
-    if (!res.ok) { selectEl.value = fromStage; showToast('Failed to move', true); return; }
+  function warmDay(iso) {
+    const [y, m, d] = iso.slice(0, 10).split('-').map(Number);
+    return new Date(y, m - 1, d).toLocaleDateString(undefined, {month: 'short', day: 'numeric'});
+  }
 
-    // Animate row out of source section
-    row.style.transition = 'opacity .18s ease, transform .18s ease';
-    row.style.opacity    = '0';
-    row.style.transform  = 'translateX(16px)';
+  function loadWarming() {
+    fetch('/api/warming/')
+      .then(r => r.json())
+      .then(d => { _warmData = d; renderWarming(); })
+      .catch(() => {
+        document.getElementById('warm-loading').textContent = 'Could not load the warming plan.';
+      });
+  }
 
-    setTimeout(() => {
-      const toTbody = document.getElementById('tbody-c-' + newStage);
-      if (toTbody) {
-        // Keep select value correct in the new section
-        const sel = row.querySelector('select');
-        if (sel) sel.value = newStage;
-        toTbody.appendChild(row);
+  function startWarming() {
+    const btn = document.getElementById('warm-start-btn');
+    btn.disabled = true;
+    btn.textContent = 'Starting…';
+    fetch('/api/warming/update/', {
+      method:  'POST',
+      headers: {'Content-Type': 'application/json', 'X-CSRFToken': getCsrf()},
+      body:    JSON.stringify({action: 'enable'}),
+    })
+      .then(r => r.json())
+      .then(d => {
+        if (d.error) throw new Error(d.error);
+        _warmData = d;
+        renderWarming();
+      })
+      .catch(err => {
+        alert(err.message || 'Could not start warming.');
+        btn.disabled = false;
+        btn.textContent = 'Start warming';
+      });
+  }
 
-        const toWrap  = document.getElementById('table-wrap-c-' + newStage);
-        const toEmpty = document.getElementById('empty-c-'      + newStage);
-        const toFb    = document.getElementById('fb-c-'         + newStage);
-        if (toWrap)  toWrap.style.display  = '';
-        if (toEmpty) toEmpty.style.display = 'none';
-        if (toFb)    toFb.style.display    = '';
+  function renderWarming() {
+    const d = _warmData;
+    document.getElementById('warm-loading').style.display = 'none';
+    document.getElementById('warm-off').style.display  = d.enabled ? 'none' : '';
+    document.getElementById('warm-live').style.display = d.enabled ? '' : 'none';
+
+    if (!d.enabled) {
+      document.getElementById('warm-off-ladder').textContent =
+        'Planned ramp: ' + d.ladder.join(' → ') + ' emails a day, one step per week of sending.';
+      return;
+    }
+
+    document.getElementById('warm-today').textContent = d.sent_today + ' / ' + d.cap;
+    document.getElementById('warm-today-sub').textContent =
+      d.remaining_today + ' left in today’s budget';
+
+    document.getElementById('warm-stage').textContent = (d.stage + 1) + ' of ' + d.ladder.length;
+    // "at this step", because the count is days spent on this rung and not days
+    // the domain has been sending. On a domain with months of history behind it,
+    // "day 1 of 5" on its own reads as a claim that nothing has ever been sent.
+    const stageSub = document.getElementById('warm-stage-sub');
+    stageSub.textContent =
+      d.cap + ' a day · day ' + Math.min(d.calendar_days ? d.elapsed_days_at_stage : d.sending_days_at_stage, d.days_per_stage) +
+      ' of ' + d.days_per_stage + (d.calendar_days ? ' calendar days' : ' sending days') + ' at this step';
+    stageSub.title = d.stage_started_on
+      ? (d.calendar_days ? 'Counting calendar days, from ' : 'Counting only days that actually sent, from ') + formatDate(d.stage_started_on) +
+        ' when this step began. Sending before that date is not counted.'
+      : '';
+
+    const [statusText, statusColor, statusSub] = WARM_STATUS[d.status] || [d.status, '#151515', ''];
+    const statusEl = document.getElementById('warm-status');
+    statusEl.textContent = statusText;
+    statusEl.style.color = statusColor;
+    document.getElementById('warm-status-sub').textContent = statusSub;
+
+    const nextEl = document.getElementById('warm-next');
+    const nextSub = document.getElementById('warm-next-sub');
+    if (d.at_cruise) {
+      nextEl.textContent = '—';
+      nextSub.textContent = 'nothing left to climb';
+    } else {
+      nextEl.textContent = d.ladder[d.stage + 1] + ' a day';
+      nextSub.textContent = d.next_advance_on
+        ? 'earliest ' + warmDay(d.next_advance_on)
+        : 'blocked while holding';
+    }
+
+    renderWarmTimeline(d);
+    renderWarmNote(d);
+    renderWarmTabs(d);
+    renderWarmHealth(d);
+    renderWarmEvents(d);
+  }
+
+  function renderWarmTimeline(d) {
+    const el = document.getElementById('warm-timeline');
+    el.innerHTML = '';
+    d.ladder.forEach((cap, i) => {
+      const done    = i < d.stage;
+      const current = i === d.stage;
+      // Only the stage being stood in shows partial progress: the ones behind are
+      // finished by definition and the ones ahead have not started.
+      const fill = done ? 100
+        : current ? Math.min(d.sending_days_at_stage / d.days_per_stage, 1) * 100
+        : 0;
+      const wrap = document.createElement('div');
+      wrap.className = 'warm-stage' + (done ? ' done' : '') + (current ? ' current' : '');
+      wrap.title = 'Stage ' + (i + 1) + ' — ' + cap + ' emails a day';
+      wrap.innerHTML =
+        '<div class="warm-stage-bar"><div class="warm-stage-fill" style="width:' + fill + '%"></div></div>' +
+        '<div class="warm-stage-cap">' + cap + '</div>';
+      el.appendChild(wrap);
+    });
+  }
+
+  // One line saying what the ramp is about to do and why, so nobody has to compare
+  // three percentages against six thresholds by eye to find out.
+  function renderWarmNote(d) {
+    const el = document.getElementById('warm-note');
+    let text, color, bg;
+
+    if (d.status === 'holding' && d.hold_reason) {
+      text  = d.hold_reason + '. It will not advance until this clears.';
+      color = 'var(--d-orange)'; bg = 'rgba(255,107,53,0.08)';
+    } else if (!d.metrics.judgeable) {
+      text  = 'Only ' + d.metrics.sends + ' sends at this stage. Rates need ' +
+              d.min_sample + ' before they mean anything — one complaint in 200 reads ' +
+              'as 0.5%, so until then only outright failures can hold the ramp.';
+      color = '#a9c4e0'; bg = 'rgba(0,212,255,0.05)';
+    } else if (d.verdict === 'advance') {
+      text  = 'Everything inside limits. On track to step up as scheduled.';
+      color = 'var(--d-green)'; bg = 'rgba(34,217,106,0.07)';
+    } else {
+      text  = d.verdict_reason + '.';
+      color = 'var(--d-orange)'; bg = 'rgba(255,107,53,0.08)';
+    }
+
+    el.style.display    = '';
+    el.style.color      = color;
+    el.style.background = bg;
+    el.textContent      = text;
+  }
+
+  function renderWarmTabs(d) {
+    const tabs = document.getElementById('warm-tabs');
+    tabs.innerHTML = '';
+    // A single contributor needs no tab strip — the "All" tab would be the same
+    // numbers under a different name.
+    tabs.style.display = d.campaigns.length > 1 ? '' : 'none';
+
+    const entries = [{id: 'all', name: 'All campaigns', sends: d.metrics.sends}].concat(d.campaigns);
+    entries.forEach(e => {
+      const btn = document.createElement('button');
+      btn.className = 'ab-tab' + (String(e.id) === String(_warmCampaign) ? ' active' : '');
+      btn.title = e.name;
+      btn.innerHTML = _escAb(e.name) + '<span class="ab-tab-count">' + e.sends + '</span>';
+      btn.onclick = () => {
+        _warmCampaign = e.id;
+        renderWarmTabs(d);
+        renderWarmHealth(d);
+      };
+      tabs.appendChild(btn);
+    });
+
+    const since = d.stage_started_on ? ' since ' + warmDay(d.stage_started_on) : '';
+    document.getElementById('warm-scope').textContent = _warmCampaign === 'all'
+      ? 'Every campaign on this domain' + since + '.'
+      : 'This campaign only' + since + '. The stage and the cap above are shared by all of them.';
+  }
+
+  function renderWarmHealth(d) {
+    const picked = d.campaigns.find(c => String(c.id) === String(_warmCampaign));
+    const m = (_warmCampaign === 'all' || !picked) ? d.metrics : picked.metrics;
+    const el = document.getElementById('warm-health');
+    el.innerHTML = '';
+
+    WARM_GATES.forEach(g => {
+      const gate  = d.gates[g.key] || {};
+      const count = m[g.count];
+      const rate  = m[g.rate];
+
+      let color = 'var(--d-green)', note;
+      if (!m.judgeable) {
+        // A count is a fact at any volume; a percentage of 40 is not. Showing the
+        // count keeps the tile honest instead of implying precision.
+        color = '#151515';
+        note  = 'too few sends to judge by rate';
+      } else if (gate.back != null && rate >= gate.back) {
+        color = 'var(--d-red)';
+        note  = 'past the ' + warmPct(gate.back) + ' step-down limit';
+      } else if (gate.hold != null && rate >= gate.hold) {
+        color = 'var(--d-orange)';
+        note  = 'past the ' + warmPct(gate.hold) + ' hold limit';
+      } else {
+        note = 'hold at ' + warmPct(gate.hold) +
+               (gate.back != null ? ', step down at ' + warmPct(gate.back) : '');
       }
 
-      // Hide source section if now empty
-      if (!fromTbody.querySelector('tr')) {
-        const fromWrap  = document.getElementById('table-wrap-c-' + fromStage);
-        const fromEmpty = document.getElementById('empty-c-'      + fromStage);
-        const fromFb    = document.getElementById('fb-c-'         + fromStage);
-        if (fromWrap)  fromWrap.style.display  = 'none';
-        if (fromEmpty) fromEmpty.style.display = '';
-        if (fromFb)    fromFb.style.display    = 'none';
-      }
+      const card = document.createElement('div');
+      card.className = 'warm-gate';
+      card.innerHTML =
+        '<div class="warm-stat-label">' + g.label + '</div>' +
+        '<div class="warm-gate-value" style="color:' + color + '">' +
+          (m.judgeable ? warmPct(rate) : count) + '</div>' +
+        '<div class="warm-gate-limit">' + count + ' of ' + m.sends + ' sends · ' + note + '</div>';
+      el.appendChild(card);
+    });
+  }
 
-      _updateStageCount(fromStage, -1);
-      _updateStageCount(newStage,  +1);
+  function renderWarmEvents(d) {
+    const el = document.getElementById('warm-events');
+    el.innerHTML = '';
+    if (!d.events.length) {
+      el.innerHTML = '<p style="font-family:\'DM Mono\',monospace;font-size:10.5px;' +
+        'color:#707070;padding-top:8px">Nothing yet — the first decision comes after ' +
+        d.days_per_stage + (d.calendar_days ? ' calendar days' : ' sending days') + ' at this volume.</p>';
+      return;
+    }
+    d.events.forEach(e => {
+      const [label, color] = WARM_EVENTS[e.kind] || [e.kind, 'var(--d-muted)'];
+      const row = document.createElement('div');
+      row.className = 'warm-event';
+      row.innerHTML =
+        '<span class="warm-event-kind" style="color:' + color + '">' + label + '</span>' +
+        '<span style="flex-shrink:0;width:50px;color:#707070">' + warmDay(e.at) + '</span>' +
+        '<span style="flex:1;color:#a9c4e0">' + _escAb(e.detail) + '</span>';
+      el.appendChild(row);
+    });
+  }
 
-      // Animate row in to target section
-      row.style.transition = '';
-      row.style.opacity    = '0';
-      row.style.transform  = 'translateX(-16px)';
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        row.style.transition = 'opacity .22s ease, transform .22s ease';
-        row.style.opacity    = '1';
-        row.style.transform  = 'translateX(0)';
-        setTimeout(() => { row.style.transition = ''; row.style.transform = ''; }, 230);
-      }));
+  loadWarming();
 
-      showToast('Moved to ' + res.stage_label);
-    }, 190);
-  })
-  .catch(() => { selectEl.value = fromStage; showToast('Failed to move', true); });
-}
+  // Comparing variants only means something inside one campaign, so the chart
+  // shows a single campaign at a time with "All" kept for the overview.
+  function _buildAbTabs() {
+    const tabs = document.getElementById('ab-campaign-tabs');
+    if (!tabs) return;
+    tabs.innerHTML = '';
 
-function _updateStageCount(stageKey, delta) {
-  const el = document.querySelector(`[data-stage-count="${stageKey}"]`);
-  if (!el) return;
-  const n = (parseInt(el.textContent, 10) || 0) + delta;
-  el.textContent = `${n} contact${n !== 1 ? 's' : ''}`;
-  const link = document.querySelector(`[data-stage-viewall="${stageKey}"]`);
-  if (!link) return;
-  link.style.display = n <= 0 ? 'none' : '';
-  if (n > 0) link.innerHTML = `View all ${n} &rarr;`;
-}
+    const withVariants = _abData.filter(c => c.variants.length);
+    if (withVariants.length > 1) _abCampaign = withVariants[0].id;
+
+    const entries = withVariants.map(c => ({
+      id: c.id, name: c.name, count: c.variants.length,
+    }));
+    if (withVariants.length > 1) {
+      entries.push({
+        id: 'all', name: 'All campaigns',
+        count: withVariants.reduce((n, c) => n + c.variants.length, 0),
+      });
+    }
+
+    entries.forEach(e => {
+      const btn = document.createElement('button');
+      btn.className = 'ab-tab' + (e.id === _abCampaign ? ' active' : '');
+      btn.title = e.name;
+      btn.innerHTML = `${_escAb(e.name)}<span class="ab-tab-count">${e.count}</span>`;
+      btn.onclick = () => setAbCampaign(e.id, btn);
+      tabs.appendChild(btn);
+    });
+    tabs.style.display = entries.length > 1 ? '' : 'none';
+  }
+
+  function _escAb(s) {
+    const d = document.createElement('div');
+    d.textContent = s;
+    return d.innerHTML;
+  }
+
+  // Variant labels carry the whole subject line, which is unreadable on an
+  // axis — keep the leading part that identifies the variant.
+  function _shortVariantLabel(label) {
+    const head = label.split(' — ')[0];
+    return head.length > 34 ? head.slice(0, 33) + '…' : head;
+  }
+
+  function _drawAbChart() {
+    if (!_abData) return;
+    const shown = (_abCampaign === 'all'
+      ? _abData
+      : _abData.filter(c => c.id === _abCampaign)).filter(c => c.variants.length);
+
+    const labels = [], full = [], values = [], bgs = [], borders = [];
+    let ci = 0;
+    shown.forEach(c => {
+      c.variants.forEach(v => {
+        labels.push(shown.length > 1 ? `${c.name}: ${_shortVariantLabel(v.label)}`
+                                     : _shortVariantLabel(v.label));
+        full.push(`${c.name}: ${v.label}`);
+        values.push(v[_abMetric] || 0);
+        bgs.push(AB_COLORS[ci % AB_COLORS.length] + '33');
+        borders.push(AB_COLORS[ci % AB_COLORS.length]);
+        ci++;
+      });
+    });
+
+    const canvas = document.getElementById('abChart');
+    const empty  = document.getElementById('ab-empty');
+    canvas.style.display = labels.length ? '' : 'none';
+    if (empty) empty.style.display = labels.length ? 'none' : '';
+    if (!labels.length) { if (_abChart) { _abChart.destroy(); _abChart = null; } return; }
+
+    const sends = shown.flatMap(c => c.variants.map(v => v.sends || 0));
+    const ctx = canvas.getContext('2d');
+    if (_abChart) _abChart.destroy();
+    _abChart = new Chart(ctx, {
+      type: 'bar',
+      data: {
+        labels,
+        datasets: [{data: values, backgroundColor: bgs, borderColor: borders, borderWidth: 2, borderRadius: 6}],
+      },
+      options: {
+        responsive: true,
+        plugins: {
+          legend: {display: false},
+          tooltip: {callbacks: {
+            title: c => full[c[0].dataIndex],
+            label: c => ` ${c.raw.toFixed(1)}%  ·  ${sends[c.dataIndex]} sent`,
+          }},
+        },
+        scales: {
+          x: {ticks: {color:'#666666', font:{family:'DM Mono',size:10}}, grid: {color:'rgba(255,255,255,0.04)'}},
+          y: {ticks: {color:'#666666', font:{family:'DM Mono',size:10}, callback: v => v + '%'}, grid: {color:'rgba(255,255,255,0.04)'}},
+        },
+      },
+    });
+  }
+
+  function setAbCampaign(id, btn) {
+    _abCampaign = id;
+    document.querySelectorAll('.ab-tab').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    _drawAbChart();
+  }
+
+  function setAbMetric(metric, btn) {
+    _abMetric = metric;
+    document.querySelectorAll('.ab-metric-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    _drawAbChart();
+  }
+
+  // ── Add contact modal ─────────────────────────────────────────────────────
+  function openAddModal(modelType, stage) {
+    document.getElementById('modal-title').textContent = 'Add Contact';
+    document.getElementById('add-submit').textContent  = 'Add Contact';
+    document.getElementById('fields-contact').classList.remove('hidden');
+
+    const sel = document.getElementById('contact-stage-select');
+    if (sel && stage) {
+      const opt = sel.querySelector(`option[value="${stage}"]`);
+      if (opt) opt.selected = true;
+    }
+
+    const campRow = document.getElementById('contact-campaign-row');
+    const isCold  = stage === 'cold_lead';
+    campRow.style.display = isCold ? '' : 'none';
+    if (isCold) _populateCampaignSelect();
+
+    const stageSelect = document.getElementById('contact-stage-select');
+    if (stageSelect) {
+      stageSelect.onchange = function() {
+        const cold = this.value === 'cold_lead';
+        campRow.style.display = cold ? '' : 'none';
+        if (cold) _populateCampaignSelect();
+      };
+    }
+
+    document.getElementById('add-modal').classList.remove('hidden');
+    document.querySelector('#fields-contact input')?.focus();
+  }
+
+  function _populateCampaignSelect() {
+    const sel = document.getElementById('contact-campaign-select');
+    sel.innerHTML = '<option value="">No campaign — use default outreach</option>';
+    _activeCampaigns.forEach(c => {
+      const opt = document.createElement('option');
+      opt.value = c.id;
+      opt.textContent = c.name + (c.is_default ? ' (Default)' : '');
+      if (c.is_default) opt.selected = true;
+      sel.appendChild(opt);
+    });
+  }
+
+  function closeAddModal() {
+    document.getElementById('add-modal').classList.add('hidden');
+    document.getElementById('add-form').reset();
+  }
+
+  function submitAddForm(e) {
+    e.preventDefault();
+    const btn  = document.getElementById('add-submit');
+    const data = Object.fromEntries(new FormData(document.getElementById('add-form')).entries());
+
+    if ('first_name' in data || 'last_name' in data) {
+      data.name = [data.first_name, data.last_name].filter(Boolean).join(' ').trim();
+      delete data.first_name;
+      delete data.last_name;
+    }
+
+    btn.disabled    = true;
+    btn.textContent = 'Saving…';
+
+    fetch('/api/create/contact/', {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrf() },
+      body:    JSON.stringify(data),
+    })
+      .then(r => r.json())
+      .then(res => {
+        if (res.error) { showToast(res.error, true); return; }
+        const emailMsg = res.email_status ? ` · email: ${res.email_status}` : '';
+        showToast(`${res.name} added${emailMsg}`);
+        closeAddModal();
+        setTimeout(() => location.reload(), 800);
+      })
+      .catch(() => showToast('Failed to save', true))
+      .finally(() => { btn.disabled = false; btn.textContent = 'Save'; });
+  }
+
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeAddModal(); });
 </script>
 {% endblock %}

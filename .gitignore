@@ -29,9 +29,3 @@ Thumbs.db
 .vscode/
 .idea/
 *.swp
-
-# Logs
-*.log
-
-# Claude Code
-.claude/

@@ -1,0 +1,753 @@
+{% extends "crm/base.html" %}
+{% block extra_head %}
+<link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@300;400;500&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+<style>
+:root {
+  --bg:      #070b10;
+  --surface: #0d1520;
+  --surface2:#111c2d;
+  --border:  rgba(0,212,255,0.08);
+  --cyan:    #00d4ff;
+  --teal:    #00ffcc;
+  --purple:  #a855f7;
+  --orange:  #ff6b35;
+  --green:   #22d96a;
+  --red:     #ff3b5c;
+  --text:    #e2eaf4;
+  --muted:   #8eb3e1;
+}
+body { background: var(--bg); color: var(--text); }
+.cd-wrap { max-width: 1100px; margin: 0 auto; padding: 32px 24px; }
+.cd-back { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-family: 'DM Mono', monospace;
+           font-size: 13px; text-decoration: none; margin-bottom: 20px; }
+.cd-back:hover { color: var(--cyan); }
+.cd-header { display: flex; align-items: center; gap: 14px; margin-bottom: 28px; }
+.cd-title { font-family: 'Inter Tight', sans-serif; font-size: 22px; font-weight: 700; flex: 1; }
+.cd-title-input { font-family: 'Inter Tight', sans-serif; font-size: 22px; font-weight: 700; background: transparent;
+                  border: none; color: var(--text); outline: none; border-bottom: 1px solid var(--border); flex:1; }
+.cd-status-badge { display: inline-block; padding: 3px 10px; border-radius: 20px; font-family: 'DM Mono', monospace;
+                   font-size: 12px; letter-spacing: .1em; text-transform: uppercase; cursor: pointer; }
+.cd-badge-active   { background: rgba(0,255,204,0.12); color: var(--teal); border: 1px solid rgba(0,255,204,0.2); }
+.cd-badge-paused   { background: rgba(255,107,53,0.12); color: var(--orange); border: 1px solid rgba(255,107,53,0.2); }
+.cd-badge-archived { background: rgba(138,179,225,0.08); color: var(--muted); border: 1px solid var(--border); }
+/* Section label */
+.cd-section-label { font-family: 'DM Mono', monospace; font-size: 12px; text-transform: uppercase; letter-spacing: .14em;
+                    color: var(--muted); display: flex; align-items: center; gap: 10px; margin: 28px 0 14px; }
+.cd-section-label::after { content: ''; flex: 1; height: 1px; background: var(--border); }
+/* Auto-winner settings */
+.aw-box { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px 20px; }
+.aw-row { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.aw-label { font-family: 'DM Mono', monospace; font-size: 13px; color: var(--muted); }
+.aw-toggle { position: relative; width: 36px; height: 20px; cursor: pointer; }
+.aw-toggle input { opacity: 0; width: 0; height: 0; }
+.aw-slider { position: absolute; inset: 0; background: rgba(255,255,255,0.1); border-radius: 20px; transition: .2s; }
+.aw-slider::before { content: ''; position: absolute; width: 14px; height: 14px; left: 3px; bottom: 3px;
+                     background: white; border-radius: 50%; transition: .2s; }
+.aw-toggle input:checked + .aw-slider { background: rgba(0,212,255,0.4); }
+.aw-toggle input:checked + .aw-slider::before { transform: translateX(16px); }
+.aw-input { background: var(--surface2); border: 1px solid var(--border); border-radius: 6px; color: var(--text);
+            font-family: 'DM Mono', monospace; font-size: 12px; padding: 5px 10px; width: 70px; outline: none; }
+.aw-input:focus { border-color: rgba(0,212,255,0.3); }
+.cmp-input { background: var(--surface2); border: 1px solid var(--border); border-radius: 8px;
+             color: var(--text); font-size: 13px; padding: 7px 10px; box-sizing: border-box; outline: none; }
+.cmp-input:focus { border-color: rgba(0,212,255,0.3); }
+/* Variant cards */
+.var-card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+            margin-bottom: 16px; overflow: hidden; transition: box-shadow .2s; }
+.var-card:hover { box-shadow: 0 0 0 1px rgba(0,212,255,0.12); }
+.var-card-header { display: flex; align-items: center; gap: 12px; padding: 16px 20px 14px; }
+.var-label { font-family: 'Inter Tight', sans-serif; font-weight: 700; font-size: 15px; flex: 1; }
+.var-label-input { font-family: 'Inter Tight', sans-serif; font-weight: 700; font-size: 15px; background: transparent;
+                   border: none; color: var(--text); outline: none; border-bottom: 1px dashed var(--border); flex: 1; }
+.var-winner-badge { background: rgba(168,85,247,0.15); color: var(--purple); border: 1px solid rgba(168,85,247,0.3);
+                    font-family: 'DM Mono', monospace; font-size: 12px; padding: 2px 8px; border-radius: 20px; }
+.var-sig-badge { font-family: 'DM Mono', monospace; font-size: 12px; padding: 2px 8px; border-radius: 20px; }
+.var-sig-needs_data  { background: rgba(138,179,225,0.08); color: var(--muted); border: 1px solid var(--border); }
+.var-sig-trending    { background: rgba(255,107,53,0.1);   color: var(--orange); border: 1px solid rgba(255,107,53,0.2); }
+.var-sig-significant { background: rgba(34,217,106,0.1);   color: var(--green); border: 1px solid rgba(34,217,106,0.2); }
+.var-toggle-btn { font-family: 'DM Mono', monospace; font-size: 12px; padding: 5px 12px; border-radius: 8px;
+                  cursor: pointer; border: 1px solid var(--border); background: transparent; color: var(--muted); transition: .15s; }
+.var-toggle-btn:hover { border-color: rgba(0,212,255,0.3); color: var(--cyan); }
+/* Field areas */
+.var-field-wrap { padding: 0 20px 14px; }
+.var-field-label { font-family: 'DM Mono', monospace; font-size: 12px; text-transform: uppercase; letter-spacing: .1em;
+                   color: var(--muted); margin-bottom: 5px; }
+.var-subject-input { width: 100%; background: var(--surface2); border: 1px solid var(--border); border-radius: 8px;
+                     color: var(--text); font-size: 13px; padding: 8px 12px; box-sizing: border-box; outline: none; }
+.var-subject-input:focus { border-color: rgba(0,212,255,0.3); }
+.var-body-textarea { width: 100%; box-sizing: border-box; background: var(--surface2); border: 1px solid var(--border);
+                     border-radius: 8px; color: var(--text); font-size: 12px; padding: 10px 12px; font-family: monospace;
+                     min-height: 280px; resize: vertical; outline: none; line-height: 1.6; }
+.var-body-textarea:focus { border-color: rgba(0,212,255,0.3); }
+/* Sequence position and cadence */
+.var-seq-row { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 14px; margin-bottom: 12px; }
+.var-seq-item { display: flex; flex-direction: column; gap: 4px; }
+.var-seq-item > span { font-family: 'DM Mono', monospace; font-size: 12px; text-transform: uppercase;
+                       letter-spacing: .1em; color: var(--muted); }
+.var-seq-input { width: 88px; background: var(--surface2); border: 1px solid var(--border);
+                 border-radius: 8px; color: var(--text); font-size: 13px; padding: 7px 10px;
+                 box-sizing: border-box; outline: none; }
+.var-seq-input:focus { border-color: rgba(0,212,255,0.3); }
+.var-seq-track { width: 72px; text-transform: lowercase; }
+.var-seq-hint { font-size: 12px; color: var(--muted); line-height: 1.5; flex: 1 1 220px;
+                padding-bottom: 7px; }
+/* Variable chips */
+.var-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 12px; }
+.var-chip { font-family: 'DM Mono', monospace; font-size: 12px; padding: 3px 9px; border-radius: 6px;
+            background: var(--surface2); color: var(--muted); border: 1px solid var(--border);
+            cursor: pointer; transition: .15s; }
+.var-chip:hover { color: var(--cyan); border-color: rgba(0,212,255,0.3); }
+/* Metrics row */
+.var-metrics { display: flex; gap: 0; border-top: 1px solid var(--border); }
+.var-metric { flex: 1; padding: 12px 0; text-align: center; border-right: 1px solid var(--border); }
+.var-metric:last-child { border-right: none; }
+.var-metric-val { font-family: 'DM Mono', monospace; font-size: 18px; font-weight: 500; color: var(--cyan); }
+.var-metric-lbl { font-family: 'DM Mono', monospace; font-size: 12px; text-transform: uppercase; letter-spacing: .1em;
+                  color: var(--muted); margin-top: 2px; }
+/* Save bar */
+.save-bar { display: none; position: fixed; bottom: 20px; right: 24px; background: var(--surface);
+            border: 1px solid rgba(0,212,255,0.2); border-radius: 10px; padding: 10px 18px;
+            display: flex; gap: 12px; align-items: center; z-index: 50; }
+.save-bar-btn { font-family: 'DM Mono', monospace; font-size: 12px; padding: 7px 16px; border-radius: 8px; cursor: pointer; }
+.save-bar-save { background: rgba(0,212,255,0.12); border: 1px solid rgba(0,212,255,0.3); color: var(--cyan); }
+.save-bar-discard { background: transparent; border: 1px solid var(--border); color: var(--muted); }
+/* Chart */
+.chart-card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 20px; margin-bottom: 16px; }
+.chart-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+.chart-title { font-family: 'Inter Tight', sans-serif; font-weight: 600; font-size: 14px; }
+.metric-toggle { display: flex; gap: 4px; }
+.metric-btn { font-family: 'DM Mono', monospace; font-size: 12px; padding: 5px 10px; border-radius: 20px; cursor: pointer;
+              border: 1px solid var(--border); background: transparent; color: var(--muted); transition: .15s; }
+.metric-btn.active { background: rgba(0,212,255,0.12); border-color: rgba(0,212,255,0.3); color: var(--cyan); }
+/* Add variant button */
+.cmp-btn { background: rgba(0,212,255,0.12); border: 1px solid rgba(0,212,255,0.3); color: var(--cyan);
+           font-family: 'DM Mono', monospace; font-size: 12px; padding: 8px 18px; border-radius: 8px;
+           cursor: pointer; transition: opacity .15s; }
+.cmp-btn:hover { opacity: .8; }
+.cmp-btn:disabled { opacity: .45; cursor: default; }
+.cmp-btn-purple { background: rgba(168,85,247,0.12); border-color: rgba(168,85,247,0.35); color: var(--purple); }
+.var-designed-badge { font-family: 'DM Mono', monospace; font-size: 12px; padding: 3px 8px; border-radius: 20px;
+                      background: rgba(168,85,247,0.12); border: 1px solid rgba(168,85,247,0.3); color: var(--purple); }
+/* PDF import */
+.pdf-box { background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+           padding: 14px 16px; margin-bottom: 28px; font-size: 12px; }
+.pdf-box-title { font-family: 'Inter Tight', sans-serif; font-weight: 600; font-size: 13px; margin-bottom: 4px; }
+.pdf-box-hint { font-size: 13px; color: var(--muted); line-height: 1.5; }
+.pdf-status { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border);
+              font-family: 'DM Mono', monospace; font-size: 13px; color: var(--muted); }
+.pdf-status-err { color: var(--orange); }
+.pdf-status-ok  { color: var(--teal); }
+@keyframes pdf-pulse { 0%,100% { opacity: .35 } 50% { opacity: 1 } }
+.pdf-working { animation: pdf-pulse 1.4s ease-in-out infinite; }
+/* Activity log */
+.opens-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.opens-table th { text-align: left; font-family: 'DM Mono', monospace; font-size: 12px; text-transform: uppercase;
+                  letter-spacing: .1em; color: var(--muted); padding: 6px 8px; border-bottom: 1px solid var(--border); }
+.opens-table td { padding: 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.opens-table tr:last-child td { border-bottom: none; }
+.opens-table a { color: var(--cyan); text-decoration: none; }
+.opens-sub { display: block; font-size: 13px; color: var(--muted); }
+.act-row { display: flex; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+.act-row:last-child { border-bottom: none; }
+.act-dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 5px; flex-shrink: 0; }
+.act-dot-winner { background: var(--purple); }
+.act-dot-paused  { background: var(--orange); }
+.act-dot-default { background: var(--muted); }
+.act-detail { font-size: 12px; flex: 1; }
+.act-time { font-family: 'DM Mono', monospace; font-size: 12px; color: var(--muted); white-space: nowrap; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="cd-wrap">
+  <a class="cd-back" href="{% url 'campaigns_list' %}">← Campaigns</a>
+
+  <div class="cd-header">
+    <input class="cd-title-input" id="campaignName" value="{{ campaign.name }}" oninput="markDirty()" />
+    <span class="cd-status-badge cd-badge-{{ campaign.status }}" id="statusBadge" onclick="cycleStatus()">
+      {{ campaign.get_status_display }}
+    </span>
+    <a class="cd-back" href="{% url 'campaign_preview' campaign.pk %}"
+       style="margin-left:auto;white-space:nowrap">Preview emails →</a>
+  </div>
+
+  <!-- Auto-winner settings -->
+  <div class="cd-section-label">Pick the winner for me</div>
+  <div class="aw-box cole-card">
+    <div class="aw-row">
+      <span class="aw-label">Pick the winner for me</span>
+      <label class="aw-toggle">
+        <input type="checkbox" id="awEnabled" {% if campaign.auto_winner_enabled %}checked{% endif %} onchange="markDirty()">
+        <span class="aw-slider"></span>
+      </label>
+      <span class="aw-label" style="margin-left:16px">Min sends</span>
+      <input class="aw-input" type="number" id="awMinSends" value="{{ campaign.auto_winner_min_sends }}" oninput="markDirty()" />
+      <span class="aw-label" style="margin-left:12px">Min gap (%)</span>
+      <input class="aw-input" type="number" id="awMinGap" value="{{ campaign.auto_winner_min_gap }}" step="0.5" oninput="markDirty()" />
+    </div>
+  </div>
+
+  <!-- Variants -->
+  <div class="cd-section-label">Email versions</div>
+
+  {% for vd in variant_data %}
+  <div class="var-card" id="var-card-{{ vd.variant.pk }}">
+    <div class="var-card-header">
+      <input class="var-label-input" value="{{ vd.variant.label }}"
+             oninput="variantChanged({{ vd.variant.pk }})" data-field="label" />
+      {% if vd.variant.is_winner %}
+        <span class="var-winner-badge">🏆 Winner</span>
+      {% endif %}
+      {% if vd.variant.is_designed %}
+        <span class="var-designed-badge">Designed HTML</span>
+      {% endif %}
+      <span class="var-sig-badge var-sig-{{ vd.significance }}">
+        {% if vd.significance == 'significant' %}Significant
+        {% elif vd.significance == 'trending' %}Trending
+        {% else %}Needs data{% endif %}
+      </span>
+      <span class="cd-status-badge {% if vd.variant.status == 'active' %}cd-badge-active{% else %}cd-badge-paused{% endif %}"
+            id="var-status-{{ vd.variant.pk }}">{{ vd.variant.get_status_display }}</span>
+      <button class="var-toggle-btn" onclick="toggleVariant({{ vd.variant.pk }})">
+        {% if vd.variant.status == 'active' %}Pause{% else %}Resume{% endif %}
+      </button>
+    </div>
+
+    <!-- Sequence position and cadence -->
+    <div class="var-field-wrap">
+      <div class="var-field-label" style="margin-bottom:7px">Sequence</div>
+      <div class="var-seq-row">
+        <label class="var-seq-item">
+          <span>Step</span>
+          <input type="number" min="1" class="var-seq-input" data-field="step_number"
+                 value="{{ vd.variant.step_number }}"
+                 oninput="variantChanged({{ vd.variant.pk }})" />
+        </label>
+        <label class="var-seq-item">
+          <span>A/B track</span>
+          <input type="text" class="var-seq-input var-seq-track" data-field="track"
+                 value="{{ vd.variant.track }}" placeholder="none"
+                 oninput="variantChanged({{ vd.variant.pk }})" />
+        </label>
+        <label class="var-seq-item">
+          <span>Wait (days)</span>
+          <input type="number" min="0" max="365" class="var-seq-input" data-field="delay_days"
+                 value="{{ vd.variant.delay_days }}"
+                 oninput="variantChanged({{ vd.variant.pk }})"
+                 {% if vd.variant.step_number == 1 %}title="The first email sends as soon as the sequence starts."{% endif %} />
+        </label>
+        <span class="var-seq-hint">
+          {% if vd.variant.step_number == 1 %}
+            Sends as soon as the sequence is started.
+          {% else %}
+            Days after step {{ vd.variant.step_number|add:"-1" }} before this sends.
+          {% endif %}
+          Contacts keep their track for the whole sequence.
+        </span>
+      </div>
+    </div>
+
+    <!-- Variable chips -->
+    <div class="var-field-wrap">
+      <div class="var-field-label" style="margin-bottom:7px">Variables — click to insert at cursor</div>
+      <div class="var-chips">
+        {% for var in outreach_vars %}
+        <button type="button" class="var-chip" onclick="insertVar('{{ var.key }}', {{ vd.variant.pk }})"
+                title="{{ var.label }}">{{ var.key }}</button>
+        {% endfor %}
+      </div>
+    </div>
+
+    <!-- Subject Line -->
+    <div class="var-field-wrap" style="padding-top:0">
+      <div class="var-field-label">Subject Line</div>
+      <input class="var-subject-input" value="{{ vd.variant.subject_line }}"
+             oninput="variantChanged({{ vd.variant.pk }})" data-field="subject_line"
+             onfocus="_setActiveField(this, {{ vd.variant.pk }})" />
+    </div>
+
+    <!-- Body (inline, no modal) -->
+    <div class="var-field-wrap" style="padding-top:0">
+      <div class="var-field-label">
+        {% if vd.variant.is_designed %}Plain-text version{% else %}Body{% endif %}
+        {% if vd.variant.is_designed %}
+        <span style="text-transform:none;letter-spacing:0;font-size:8px;color:var(--muted);margin-left:6px">
+          This email has a designed HTML version — that's what recipients see.
+          This text is the fallback copy that ships alongside it.
+          <a href="{% url 'variant_rendered' vd.variant.pk %}" target="_blank" style="color:var(--cyan)">View the design →</a>
+        </span>
+        {% else %}
+        <span style="text-transform:none;letter-spacing:0;font-size:8px;color:var(--muted);margin-left:6px">HTML supported — use &lt;p&gt;, &lt;br&gt;, &lt;a href="..."&gt; etc.</span>
+        {% endif %}
+      </div>
+      <textarea class="var-body-textarea" id="body-{{ vd.variant.pk }}"
+                oninput="bodyChanged({{ vd.variant.pk }})"
+                onfocus="_setActiveField(this, {{ vd.variant.pk }})">{{ vd.variant.body }}</textarea>
+    </div>
+
+    <!-- Metrics -->
+    <div class="var-metrics">
+      <div class="var-metric">
+        <div class="var-metric-val">{{ vd.metrics.sends }}</div>
+        <div class="var-metric-lbl">Sends</div>
+      </div>
+      <div class="var-metric">
+        <div class="var-metric-val" style="color:var(--teal)">{{ vd.metrics.open_rate }}%</div>
+        <div class="var-metric-lbl">Open Rate</div>
+      </div>
+      <div class="var-metric">
+        <div class="var-metric-val" style="color:var(--cyan)">{{ vd.metrics.reply_rate }}%</div>
+        <div class="var-metric-lbl">Reply Rate</div>
+      </div>
+      <div class="var-metric">
+        <div class="var-metric-val" style="color:var(--purple)">{{ vd.metrics.booking_rate }}%</div>
+        <div class="var-metric-lbl">Booking Rate</div>
+      </div>
+      <div class="var-metric">
+        <div class="var-metric-val" style="color:var(--orange)">{{ vd.metrics.bounce_rate }}%</div>
+        <div class="var-metric-lbl">Bounce Rate</div>
+      </div>
+    </div>
+  </div>
+  {% endfor %}
+
+  <button class="cmp-btn" onclick="addVariant()" style="margin-bottom:16px">+ Add Variant</button>
+
+  <!-- Test send -->
+  {% if variant_data %}
+  <div class="pdf-box">
+    <div class="pdf-box-title">Send a test</div>
+    <div class="pdf-box-hint">
+      Sends one email to one address exactly as a recipient gets it, with “[Test]” in the
+      subject. Paused emails can be tested. Test sends don’t count toward the warming cap or
+      its bounce and complaint rates, and they don’t appear on any contact. Merge fields use
+      the matching contact if the address is one, otherwise sample values.
+    </div>
+    <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
+      <select id="testVariant" class="cmp-input" style="flex:1 1 220px;min-width:0">
+        {% for vd in variant_data %}
+        <option value="{{ vd.variant.pk }}">Step {{ vd.variant.step_number }}{% if vd.variant.track %} · {{ vd.variant.track }}{% endif %} — {{ vd.variant.label }}{% if vd.variant.status != 'active' %} (paused){% endif %}</option>
+        {% endfor %}
+      </select>
+      <input type="email" id="testEmail" class="cmp-input" style="flex:1 1 220px;min-width:0"
+             placeholder="you@example.com" value="{{ request.user.email }}"
+             onkeydown="if(event.key==='Enter')sendTest()">
+      <button class="cmp-btn" id="testBtn" onclick="sendTest()">Send test</button>
+    </div>
+    <div class="pdf-status" id="testStatus" style="display:none"></div>
+  </div>
+  {% endif %}
+
+  <!-- PDF → variant -->
+  <div class="pdf-box">
+    <div class="pdf-box-title">Import an email from a PDF or HTML mockup</div>
+    <div class="pdf-box-hint">
+      Upload a PDF of a designed email and it comes back as a designed HTML variant —
+      matching the look of the PDF, with a plain-text version alongside it, plus subject
+      and preview text. Flattened exports are fine; pages are rasterised when artwork
+      cannot be lifted out. An HTML mockup is made inbox-safe instead: embedded images are
+      hosted, styles inlined, and any flexbox or grid layout rebuilt in tables for Outlook.
+      Either way it arrives paused and awaiting review.
+    </div>
+    <div style="margin-top:12px">
+      <input type="file" id="pdfFile" accept="application/pdf,.pdf,text/html,.html,.htm" style="display:none"
+             onchange="uploadPdf(this)">
+      <button class="cmp-btn cmp-btn-purple" id="pdfBtn"
+              onclick="document.getElementById('pdfFile').click()">Choose a PDF or HTML file</button>
+    </div>
+    <div class="pdf-status" id="pdfStatus" style="display:none"></div>
+  </div>
+
+  <!-- Performance chart -->
+  <div class="cd-section-label">Performance</div>
+  <div class="chart-card">
+    <div class="chart-header">
+      <span class="chart-title">Variant Comparison</span>
+      <div class="metric-toggle">
+        <button class="metric-btn active" onclick="setMetric('reply_rate', this)">Reply Rate</button>
+        <button class="metric-btn" onclick="setMetric('open_rate', this)">Open Rate</button>
+        <button class="metric-btn" onclick="setMetric('booking_rate', this)">Booking Rate</button>
+      </div>
+    </div>
+    <canvas id="perfChart" height="80"></canvas>
+  </div>
+
+  <!-- Opens -->
+  <div class="cd-section-label">Opens</div>
+  <div class="chart-card" id="opens">
+    <div style="font-family:'DM Mono',monospace;font-size:11px;color:var(--muted);margin-bottom:10px">
+      {{ opens_total }} of {{ sends_total }} people opened ({{ open_rate }}%){% if opens_total > opens_shown %} · showing the {{ opens_shown }} most recent{% endif %}
+    </div>
+    {% if opens %}
+    <div style="overflow-x:auto">
+    <table class="opens-table">
+      <thead><tr><th>Contact</th><th>Email</th><th>First opened</th><th>Last opened</th><th style="text-align:right">Opens</th></tr></thead>
+      <tbody>
+      {% for s in opens %}
+        <tr>
+          <td><a href="/contact/{{ s.contact_id }}/">{{ s.contact.name|default:s.contact.email }}</a>
+              {% if s.contact.company %}<span class="opens-sub">{{ s.contact.company }}</span>{% endif %}</td>
+          <td>{{ s.variant.label }}</td>
+          <td>{{ s.opened_at|date:"M j, H:i" }}</td>
+          <td>{{ s.last_opened_at|default:s.opened_at|date:"M j, H:i" }}</td>
+          <td style="text-align:right">{{ s.open_count|default:1 }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    {% else %}
+      <div style="text-align:center;padding:12px 0;font-family:'DM Mono',monospace;font-size:12px;color:var(--muted)">No opens yet.</div>
+    {% endif %}
+    <div style="font-size:11px;color:var(--muted);margin-top:10px">
+      Opens come from a tracking image. Apple Mail and some security scanners load images automatically,
+      and clients that block images never report one, so treat these as a strong signal rather than an exact count.
+    </div>
+  </div>
+
+  <!-- Activity log -->
+  <div class="cd-section-label">Activity Log</div>
+  <div style="background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:16px 20px">
+    {% if activity_logs %}
+      {% for log in activity_logs %}
+      <div class="act-row">
+        <div class="act-dot {% if log.event_type == 'auto_winner_declared' %}act-dot-winner{% elif log.event_type == 'variant_auto_paused' %}act-dot-paused{% else %}act-dot-default{% endif %}"></div>
+        <div class="act-detail">{{ log.detail }}</div>
+        <div class="act-time">{{ log.occurred_at|date:"M j, H:i" }}</div>
+      </div>
+      {% endfor %}
+    {% else %}
+      <div style="text-align:center;padding:20px 0;font-family:'DM Mono',monospace;font-size:12px;color:var(--muted)">No activity yet.</div>
+    {% endif %}
+  </div>
+</div>
+
+<!-- Save bar -->
+<div class="save-bar" id="saveBar">
+  <span style="font-family:'DM Mono',monospace;font-size:11px;color:var(--muted)">Unsaved changes</span>
+  <button class="save-bar-btn save-bar-discard" onclick="discardChanges()">Discard</button>
+  <button class="save-bar-btn save-bar-save" onclick="saveAll()">Save All</button>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+const CAMPAIGN_PK = {{ campaign.pk }};
+let _dirty = {};
+let _variantBodies = {};
+let _activeField = null;
+let _activeVariantPk = null;
+
+{% for vd in variant_data %}
+_variantBodies[{{ vd.variant.pk }}] = "{{ vd.variant.body|escapejs }}";
+{% endfor %}
+
+// ── Active field tracking (for variable insertion) ──────────────
+function _setActiveField(el, pk) {
+  _activeField = el;
+  _activeVariantPk = pk;
+}
+
+function insertVar(v, pk) {
+  const el = (_activeField && _activeVariantPk === pk)
+    ? _activeField
+    : document.getElementById(`body-${pk}`);
+  if (!el) return;
+  const start = el.selectionStart ?? el.value.length;
+  const end   = el.selectionEnd   ?? el.value.length;
+  el.value = el.value.slice(0, start) + v + el.value.slice(end);
+  el.setSelectionRange(start + v.length, start + v.length);
+  el.focus();
+  if (el.tagName === 'TEXTAREA') {
+    _variantBodies[pk] = el.value;
+  }
+  variantChanged(pk);
+}
+
+// ── Dirty tracking + auto-save ──────────────────────────────────
+let _autoSaveTimer = null;
+
+function markDirty() {
+  document.getElementById('saveBar').style.display = 'flex';
+}
+function discardChanges() {
+  clearTimeout(_autoSaveTimer);
+  location.reload();
+}
+
+async function _flushVariants() {
+  clearTimeout(_autoSaveTimer);
+  const pks = Object.keys(_dirty);
+  if (!pks.length) return;
+  await Promise.all(pks.map(pk => saveVariant(pk)));
+  _dirty = {};
+}
+
+// ── Body change ─────────────────────────────────────────────────
+function bodyChanged(pk) {
+  _variantBodies[pk] = document.getElementById(`body-${pk}`).value;
+  variantChanged(pk);
+}
+
+// ── Campaign save ───────────────────────────────────────────────
+function saveAll() {
+  clearTimeout(_autoSaveTimer);
+  const payload = {
+    name:                  document.getElementById('campaignName').value.trim(),
+    auto_winner_enabled:   document.getElementById('awEnabled').checked,
+    auto_winner_min_sends: parseInt(document.getElementById('awMinSends').value, 10),
+    auto_winner_min_gap:   parseFloat(document.getElementById('awMinGap').value),
+  };
+  fetch(`/api/campaigns/${CAMPAIGN_PK}/update/`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', 'X-CSRFToken': getCsrf()},
+    body: JSON.stringify(payload),
+  }).then(() => {
+    const saves = Object.keys(_dirty).map(pk => saveVariant(pk));
+    return Promise.all(saves);
+  }).then(() => {
+    document.getElementById('saveBar').style.display = 'none';
+    _dirty = {};
+    showToast('Saved');
+  }).catch(() => showToast('Save failed', 'error'));
+}
+
+// ── Campaign status cycle ───────────────────────────────────────
+const STATUSES = ['active', 'paused', 'archived'];
+const STATUS_LABELS = {active: 'Active', paused: 'Paused', archived: 'Archived'};
+const STATUS_CLASSES = {active: 'cd-badge-active', paused: 'cd-badge-paused', archived: 'cd-badge-archived'};
+let _currentStatus = '{{ campaign.status }}';
+function cycleStatus() {
+  const next = STATUSES[(STATUSES.indexOf(_currentStatus) + 1) % STATUSES.length];
+  _currentStatus = next;
+  const el = document.getElementById('statusBadge');
+  el.className = `cd-status-badge ${STATUS_CLASSES[next]}`;
+  el.textContent = STATUS_LABELS[next];
+  fetch(`/api/campaigns/${CAMPAIGN_PK}/update/`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', 'X-CSRFToken': getCsrf()},
+    body: JSON.stringify({status: next}),
+  });
+}
+
+// ── Variant edits ───────────────────────────────────────────────
+function variantChanged(pk) {
+  _dirty[pk] = true;
+  markDirty();
+  clearTimeout(_autoSaveTimer);
+  _autoSaveTimer = setTimeout(() => _flushVariants(), 1500);
+}
+function saveVariant(pk) {
+  const card = document.getElementById(`var-card-${pk}`);
+  const label        = card.querySelector('[data-field="label"]')?.value?.trim();
+  const subject_line = card.querySelector('[data-field="subject_line"]')?.value?.trim();
+  const body         = document.getElementById(`body-${pk}`)?.value ?? _variantBodies[pk];
+  const payload = {label, subject_line, body};
+
+  // Blank number fields are left out rather than sent as 0, which would turn a
+  // half-typed delay into "send the next email immediately".
+  const step  = card.querySelector('[data-field="step_number"]')?.value?.trim();
+  const delay = card.querySelector('[data-field="delay_days"]')?.value?.trim();
+  const track = card.querySelector('[data-field="track"]')?.value?.trim();
+  if (step)  payload.step_number = parseInt(step, 10);
+  if (delay !== undefined && delay !== '') payload.delay_days = parseInt(delay, 10);
+  if (track !== undefined) payload.track = track;
+
+  return fetch(`/api/variants/${pk}/update/`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', 'X-CSRFToken': getCsrf()},
+    body: JSON.stringify(payload),
+  }).then(async r => {
+    if (!r.ok) {
+      const d = await r.json().catch(() => ({}));
+      if (d.error) alert(d.error);
+    }
+    return r;
+  });
+}
+
+// ── Toggle variant ──────────────────────────────────────────────
+function toggleVariant(pk) {
+  fetch(`/api/variants/${pk}/toggle/`, {
+    method: 'POST',
+    headers: {'X-CSRFToken': getCsrf()},
+  }).then(r => r.json()).then(d => {
+    const badge = document.getElementById(`var-status-${pk}`);
+    badge.textContent = d.status === 'active' ? 'Active' : 'Paused';
+    badge.className = `cd-status-badge ${d.status === 'active' ? 'cd-badge-active' : 'cd-badge-paused'}`;
+    const btn = badge.nextElementSibling;
+    btn.textContent = d.status === 'active' ? 'Pause' : 'Resume';
+  });
+}
+
+// ── Add variant ─────────────────────────────────────────────────
+async function addVariant() {
+  await _flushVariants();
+  await fetch(`/api/campaigns/${CAMPAIGN_PK}/variants/create/`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', 'X-CSRFToken': getCsrf()},
+    body: JSON.stringify({}),
+  });
+  location.reload();
+}
+
+// ── Import a PDF as a variant ───────────────────────────────────
+let _pdfPoll = null;
+let _pdfIsHtml = false;
+
+function uploadPdf(input) {
+  const file = input.files && input.files[0];
+  input.value = '';                       // so the same file can be picked again
+  if (!file) return;
+
+  const btn = document.getElementById('pdfBtn');
+  btn.disabled = true;
+  _pdfIsHtml = /\.html?$/i.test(file.name);
+  _pdfSay(`Uploading ${file.name}…`, 'working');
+
+  const form = new FormData();
+  form.append('file', file);
+  fetch(`/api/campaigns/${CAMPAIGN_PK}/import-pdf/`, {
+    method: 'POST',
+    headers: {'X-CSRFToken': getCsrf()},
+    body: form,
+  })
+    .then(r => r.json().then(d => ({ok: r.ok, d})))
+    .then(({ok, d}) => {
+      if (!ok) { _pdfSay(d.error || 'That upload was rejected.', 'err'); btn.disabled = false; return; }
+      _pdfSay(`Reading ${d.filename} and writing the email…`, 'working');
+      _pollPdf(d.import_id);
+    })
+    .catch(() => { _pdfSay('The upload failed.', 'err'); btn.disabled = false; });
+}
+
+function _pollPdf(importId) {
+  clearInterval(_pdfPoll);
+  // Conversion is a vision model reading a whole document; a minute or two is
+  // normal, so this waits rather than timing out on the first slow answer.
+  let waited = 0;
+  _pdfPoll = setInterval(() => {
+    waited += 3;
+    fetch(`/api/pdf-imports/${importId}/status/`)
+      .then(r => r.json())
+      .then(d => {
+        if (d.status === 'pending' || d.status === 'running') {
+          _pdfSay(`Writing the email — ${waited}s so far. This usually takes a minute.`, 'working');
+          if (waited > 420) { clearInterval(_pdfPoll); _pdfFinish('This is taking longer than it should. Reload to check on it.', 'err'); }
+          return;
+        }
+        clearInterval(_pdfPoll);
+        if (d.status === 'failed') { _pdfFinish(d.error || 'The conversion failed.', 'err'); return; }
+        const note = d.notes ? ` Note from the conversion: ${d.notes}` : '';
+        _pdfSay(`Done — added "${d.variant_label}"`
+                + (_pdfIsHtml ? '' : ` from ${d.pages} page${d.pages === 1 ? '' : 's'}`)
+                + `${d.images_found ? ` and ${d.images_found} image${d.images_found === 1 ? '' : 's'}` : ''}.`
+                + `${note} Reloading…`, 'ok');
+        setTimeout(() => location.reload(), 1800);
+      })
+      .catch(() => {});
+  }, 3000);
+}
+
+function _pdfFinish(msg, kind) {
+  document.getElementById('pdfBtn').disabled = false;
+  _pdfSay(msg, kind);
+}
+
+// ── Test send ───────────────────────────────────────────────────
+function sendTest() {
+  const btn = document.getElementById('testBtn');
+  const email = document.getElementById('testEmail').value.trim();
+  const variantId = document.getElementById('testVariant').value;
+  if (!email) { _testSay('Enter an address to send the test to.', 'err'); return; }
+  btn.disabled = true;
+  _testSay(`Sending to ${email}…`, 'working');
+  fetch(`/api/campaigns/${CAMPAIGN_PK}/send-test/`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', 'X-CSRFToken': getCsrf()},
+    body: JSON.stringify({email, variant_id: variantId}),
+  })
+    .then(r => r.json().then(d => ({ok: r.ok, d})))
+    .then(({ok, d}) => {
+      if (!ok) { _testSay(d.error || 'The test could not be sent.', 'err'); return; }
+      _testSay(`Sent "${d.variant}" to ${d.to}`
+               + (d.personalised_from === 'contact' ? ', personalised from their contact record.' : ', with sample merge values.'),
+               'ok');
+    })
+    .catch(() => _testSay('The test could not be sent — check your connection.', 'err'))
+    .finally(() => { btn.disabled = false; });
+}
+
+function _testSay(msg, kind) {
+  const el = document.getElementById('testStatus');
+  el.style.display = '';
+  el.textContent = msg;
+  el.className = 'pdf-status'
+    + (kind === 'err' ? ' pdf-status-err' : '')
+    + (kind === 'ok' ? ' pdf-status-ok' : '')
+    + (kind === 'working' ? ' pdf-working' : '');
+}
+
+function _pdfSay(msg, kind) {
+  const el = document.getElementById('pdfStatus');
+  el.style.display = '';
+  el.textContent = msg;
+  el.className = 'pdf-status'
+    + (kind === 'err' ? ' pdf-status-err' : '')
+    + (kind === 'ok' ? ' pdf-status-ok' : '')
+    + (kind === 'working' ? ' pdf-working' : '');
+}
+
+// ── Performance chart ───────────────────────────────────────────
+const VARIANT_LABELS = [{% for vd in variant_data %}'{{ vd.variant.label }}'{% if not forloop.last %},{% endif %}{% endfor %}];
+const VARIANT_METRICS = {
+  reply_rate:   [{% for vd in variant_data %}{{ vd.metrics.reply_rate }}{% if not forloop.last %},{% endif %}{% endfor %}],
+  open_rate:    [{% for vd in variant_data %}{{ vd.metrics.open_rate }}{% if not forloop.last %},{% endif %}{% endfor %}],
+  booking_rate: [{% for vd in variant_data %}{{ vd.metrics.booking_rate }}{% if not forloop.last %},{% endif %}{% endfor %}],
+};
+const COLORS = ['#00d4ff','#00ffcc','#a855f7','#ff6b35','#22d96a'];
+let _currentMetric = 'reply_rate';
+let _chart;
+
+function initChart() {
+  const ctx = document.getElementById('perfChart').getContext('2d');
+  _chart = new Chart(ctx, {
+    type: 'bar',
+    data: {
+      labels: VARIANT_LABELS,
+      datasets: [{
+        data: VARIANT_METRICS[_currentMetric],
+        backgroundColor: VARIANT_LABELS.map((_, i) => COLORS[i % COLORS.length] + '33'),
+        borderColor:     VARIANT_LABELS.map((_, i) => COLORS[i % COLORS.length]),
+        borderWidth: 2,
+        borderRadius: 6,
+      }],
+    },
+    options: {
+      responsive: true,
+      plugins: {
+        legend: {display: false},
+        tooltip: {
+          callbacks: {label: ctx => ` ${ctx.raw.toFixed(1)}%`},
+        },
+      },
+      scales: {
+        x: {ticks: {color: '#454545', font: {family: 'DM Mono', size: 11}}, grid: {color: '#dedede'}},
+        y: {ticks: {color: '#454545', font: {family: 'DM Mono', size: 11}, callback: v => v + '%'}, grid: {color: '#dedede'}},
+      },
+    },
+  });
+}
+
+function setMetric(metric, btn) {
+  _currentMetric = metric;
+  document.querySelectorAll('.metric-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  _chart.data.datasets[0].data = VARIANT_METRICS[metric];
+  _chart.update();
+}
+
+window.addEventListener('load', initChart);
+</script>
+{% endblock %}

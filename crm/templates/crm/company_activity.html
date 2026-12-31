@@ -1,0 +1,17 @@
+{% extends 'crm/base.html' %}
+{% load humanize static %}
+{% block title %}{{ company_name }} &middot; Activity{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'crm/company-activity.css' %}">{% endblock %}
+{% block content %}
+<main class="cole-page">
+  <a class="cole-meta" href="{% url 'company_profile' %}?name={{ company_key|urlencode }}" style="display:inline-block;margin-bottom:20px">Back to company profile</a>
+  <header class="cole-page-heading"><div><h1>{{ company_name }} activity</h1><p>{% if kind == 'all' %}{{ activity_page.paginator.count|intcomma }} update{{ activity_page.paginator.count|pluralize }} &middot; All company activity, newest first.{% else %}Acquisition and investment signals supported by SEC filing text.{% endif %}</p></div></header>
+  <nav class="cole-activity-tabs" aria-label="Activity filters"><a class="cole-outline" href="?name={{ company_key|urlencode }}" {% if kind == 'all' %}aria-current="page"{% endif %}>All activity</a><a class="cole-outline" href="?name={{ company_key|urlencode }}&type=acquisitions" {% if kind == 'acquisitions' %}aria-current="page"{% endif %}>Acquisitions</a><a class="cole-outline" href="?name={{ company_key|urlencode }}&type=stakes" {% if kind == 'stakes' %}aria-current="page"{% endif %}>Stake investments</a></nav>
+  {% if not analysis_available %}<p class="cole-muted" role="status" style="margin-bottom:24px">Acquisition analysis has not been enabled for this environment yet. Filing notices remain available.</p>{% endif %}
+  {% if kind == 'all' %}<section class="cole-card" aria-label="All company activity">
+    {% include 'crm/_company_activity_entries.html' %}
+  </section>{% else %}<p class="cole-meta">{{ deal_page.paginator.count }} grouped event{{ deal_page.paginator.count|pluralize }} &middot; Notices about the same target are grouped; source passages remain available.</p>{% include 'crm/_company_deal_cards.html' %}{% endif %}
+  {% if kind != 'all' %}{% with activity_page=deal_page %}{% include 'crm/_company_activity_pagination.html' %}{% endwith %}{% else %}{% include 'crm/_company_activity_pagination.html' %}{% endif %}
+
+</main>
+{% endblock %}

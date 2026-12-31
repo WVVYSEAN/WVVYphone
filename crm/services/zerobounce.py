@@ -1,7 +1,18 @@
 """
-ZeroBounce email validation integration.
+ZeroBounce email validation.
 
-Used during Apify lead import to verify emails before storing/sending outreach.
+Used to filter out invalid/risky email addresses before importing leads
+so we don't damage sender reputation by emailing dead mailboxes,
+spamtraps, or known abuse addresses.
+
+Policy: only addresses with status='valid' pass through. Everything
+else (invalid, catch-all, unknown, spamtrap, abuse, do_not_mail,
+disposable) is rejected.
+
+Failure mode: fail-CLOSED. If the API key is missing, the request
+times out, or ZeroBounce returns an error, the email is rejected.
+Keeping invalid email volume near zero is the priority — better to
+lose a transient batch than to email a bad address.
 """
 import logging
 
@@ -10,107 +21,86 @@ from django.conf import settings
 
 logger = logging.getLogger(__name__)
 
-BATCH_URL = 'https://api.zerobounce.net/v2/validatebatch'
-SINGLE_URL = 'https://api.zerobounce.net/v2/validate'
+_API_URL         = 'https://api.zerobounce.net/v2/validate'
+_CREDITS_URL     = 'https://api.zerobounce.net/v2/getcredits'
+_TIMEOUT = 10  # seconds — ZeroBounce typically responds in <1s
 
-# Statuses where we keep the email on the contact record
-KEEP_EMAIL_STATUSES = frozenset({'valid', 'catch-all'})
+_ACCEPTABLE_STATUSES = {'valid'}
 
-# Statuses eligible for automated outreach
-OUTREACH_EMAIL_STATUSES = frozenset({'valid'})
-
-
-def _api_key():
-    return getattr(settings, 'ZEROBOUNCE_API_KEY', '')
+# Below this, a run is likely to exhaust the account partway through.
+LOW_CREDIT_THRESHOLD = 1000
 
 
-def is_configured():
-    return bool(_api_key())
-
-
-def keep_email(status):
-    return (status or '').lower() in KEEP_EMAIL_STATUSES
-
-
-def outreach_allowed(status):
-    return (status or '').lower() in OUTREACH_EMAIL_STATUSES
-
-
-def validate_batch(emails):
+def credit_balance():
     """
-    Validate up to 200 emails via ZeroBounce batch API.
-    Returns {email_lower: {status, sub_status, ...}}.
-    On API failure, returns empty dict (caller should fall back to single or skip).
-    """
-    key = _api_key()
-    if not key or not emails:
-        return {}
+    Remaining ZeroBounce credits, or None if that can't be determined.
 
-    unique = list(dict.fromkeys(e.strip().lower() for e in emails if e and e.strip()))
-    if not unique:
-        return {}
+    An exhausted account does not error — it answers every validation with
+    `unknown`, which fails closed and silently discards a whole import. This
+    is what lets callers check before spending anything.
+    """
+    api_key = getattr(settings, 'ZERO_BOUNCE_API_KEY', '')
+    if not api_key:
+        return 0
 
     try:
-        resp = requests.post(
-            BATCH_URL,
-            json={
-                'api_key':     key,
-                'email_batch': [{'email_address': e} for e in unique[:200]],
-            },
-            timeout=120,
-        )
+        resp = requests.get(_CREDITS_URL, params={'api_key': api_key}, timeout=_TIMEOUT)
         resp.raise_for_status()
-        data = resp.json()
+        credits = int(resp.json().get('Credits', -1))
     except Exception as exc:
-        logger.error('ZeroBounce batch validation failed: %s', exc)
-        return {}
-
-    if data.get('errors'):
-        logger.warning('ZeroBounce batch errors: %s', data['errors'][:3])
-
-    out = {}
-    for row in data.get('email_batch') or []:
-        addr = (row.get('address') or '').strip().lower()
-        if addr:
-            out[addr] = row
-    return out
-
-
-def validate_email(email):
-    """Validate a single email. Returns result dict or None on failure."""
-    key = _api_key()
-    addr = (email or '').strip().lower()
-    if not key or not addr:
+        logger.warning('ZeroBounce credit lookup failed: %s', exc)
         return None
+
+    # The API reports -1 for an invalid key.
+    return max(credits, 0) if credits >= 0 else 0
+
+
+def usable(minimum=1):
+    """
+    Whether validation can be relied on right now.
+
+    Returns (ok: bool, reason: str). A lookup failure counts as usable so a
+    blip at ZeroBounce doesn't block an import that would otherwise succeed —
+    the per-email guard in the import still catches a real outage.
+    """
+    if not getattr(settings, 'ZERO_BOUNCE_API_KEY', ''):
+        return False, 'ZeroBounce is not configured (no API key set).'
+
+    credits = credit_balance()
+    if credits is None:
+        return True, 'unknown'
+    if credits < minimum:
+        return False, (
+            f'ZeroBounce has {credits} credits left. Every email would come back '
+            f'unverified and be discarded, so the import was stopped. Top up at '
+            f'zerobounce.net and re-import — the scraped leads are still saved.'
+        )
+    return True, f'{credits} credits'
+
+
+def is_email_deliverable(email):
+    """
+    Returns (is_deliverable: bool, status: str).
+    `status` is the ZeroBounce status string (or 'no_key' / 'error' / 'empty').
+    """
+    if not email:
+        return False, 'empty'
+
+    api_key = getattr(settings, 'ZERO_BOUNCE_API_KEY', '')
+    if not api_key:
+        logger.warning('ZeroBounce: ZERO_BOUNCE_API_KEY not set — rejecting email')
+        return False, 'no_key'  # fail-closed when not configured
 
     try:
         resp = requests.get(
-            SINGLE_URL,
-            params={'api_key': key, 'email': addr},
-            timeout=30,
+            _API_URL,
+            params={'api_key': api_key, 'email': email},
+            timeout=_TIMEOUT,
         )
         resp.raise_for_status()
-        return resp.json()
+        data = resp.json()
+        status = data.get('status', 'unknown')
+        return status in _ACCEPTABLE_STATUSES, status
     except Exception as exc:
-        logger.error('ZeroBounce validate failed for %s: %s', addr, exc)
-        return None
-
-
-def apply_validation(email, zb_result):
-    """
-    Given an email and ZeroBounce result, return (email_to_store, email_status, send_outreach).
-    """
-    if not email:
-        return '', '', False
-
-    if not zb_result:
-        # No validation available — keep email but don't auto-send outreach
-        return email, 'unverified', False
-
-    status = (zb_result.get('status') or 'unknown').lower()
-    sub    = (zb_result.get('sub_status') or '').strip()
-    label  = f"{status}:{sub}" if sub else status
-
-    if keep_email(status):
-        return email, label, outreach_allowed(status)
-    return '', label, False
+        logger.warning('ZeroBounce validation failed for %s: %s', email, exc)
+        return False, 'error'  # fail-closed on transport errors

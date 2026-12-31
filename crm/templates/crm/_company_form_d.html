@@ -1,0 +1,8 @@
+<section class="cole-card" aria-labelledby="form-d-heading">
+  <h2 id="form-d-heading">SEC Form D</h2>
+  <p class="cole-meta">Private offering disclosures, shown by issuer and filing date. Totals are not added across filings or amendments.</p>
+  {% for filing in form_d_filings %}{% include 'crm/_form_d_filing.html' %}{% empty %}<p class="cole-muted">No structured Form D filings have been imported for this record. This does not mean the company or its funds have never filed.</p>{% endfor %}
+  {% if form_d_coverage %}<p class="cole-meta" style="margin-top:16px">Historical discovery: {{ form_d_coverage.status }} · {{ form_d_coverage.start_date|date:'Y' }}–{{ form_d_coverage.end_date|date:'Y' }} · {{ form_d_coverage.discovered }} search matches. Matching a name does not verify a fund or subsidiary relationship.</p>{% if form_d_coverage.error %}<p class="cole-error">{{ form_d_coverage.error }}</p>{% endif %}{% endif %}
+  {% if form_d_candidates %}<h3 style="margin-top:20px">Historical search matches · unverified relationships</h3>{% for candidate in form_d_candidates %}{% include 'crm/_form_d_filing.html' with filing=candidate.display %}{% endfor %}{% endif %}
+  <a class="cole-outline" style="display:inline-flex;margin-top:16px" href="{% url 'company_form_d' %}?name={{ company_key|urlencode }}">View historical Form D results</a>
+</section>

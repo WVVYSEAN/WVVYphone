@@ -1,0 +1,52 @@
+{% extends 'crm/base.html' %}
+{% load humanize %}
+{% block title %}Companies · WVVYReach{% endblock %}
+{% block content %}
+<main class="cole-page">
+  <header class="cole-page-heading"><div><h1>Companies</h1><p>{% if ai_error %}Your search could not be completed. Clear it to browse your directory.{% else %}{{ company_count|intcomma }} compan{{ company_count|pluralize:'y,ies' }} {% if filters_active %}matching your filters{% else %}in your workspace{% endif %}. Open one to see the people you know.{% endif %}</p></div></header>
+  <section class="cole-card" aria-label="Ask AI to find companies" style="margin-bottom:24px">
+    <div class="cole-row" style="justify-content:space-between;flex-wrap:wrap;margin-bottom:8px"><h2 style="font-size:22px">Who are you looking for?</h2>{% if ai_history %}<a class="cole-meta" href="{% url 'companies' %}" style="text-decoration:underline">New search</a>{% endif %}</div>
+    <p class="cole-muted" style="margin-bottom:20px">Tell me what you're looking for, then refine the results together.</p>
+    {% if ai_history %}<div id="company-ai-conversation" role="log" aria-label="Company search conversation" style="max-height:420px;overflow-y:auto;margin-bottom:20px;display:flex;flex-direction:column;gap:12px">{% for message in ai_history %}<div style="padding:14px 18px;border-radius:18px;max-width:92%;{% if message.role == 'user' %}align-self:flex-end;background:#f0ebe7{% else %}align-self:flex-start;background:#f7f4ff{% endif %}"><span class="cole-meta">{% if message.role == 'user' %}You{% else %}Company assistant{% endif %}</span><p style="margin-top:6px;white-space:pre-wrap">{{ message.content }}</p></div>{% endfor %}</div>{% endif %}
+    {% if ai_suggestions %}<div class="cole-row" style="flex-wrap:wrap;gap:8px;margin-bottom:16px" aria-label="Suggested replies">{% for suggestion in ai_suggestions %}<button type="button" class="cole-outline company-ai-example" data-prompt="{{ suggestion }}">{{ suggestion }}</button>{% endfor %}</div>{% endif %}
+    <form method="post" id="company-ai-form" class="cole-row" style="align-items:stretch;flex-wrap:wrap">{% csrf_token %}
+      <label for="company-ai-prompt" class="sr-only">Ask AI about your companies</label>
+      <input id="company-ai-prompt" name="prompt" value="{% if ai_error or not ai_history %}{{ ai_prompt }}{% endif %}" maxlength="1000" minlength="1" required placeholder="Ask about your companies..." style="flex:1;min-width:0;width:100%;background:#f7f4f1">
+      <button class="cole-primary" id="company-ai-submit" type="submit">Ask AI <span aria-hidden="true">↗</span></button>
+    </form>
+    <p class="cole-meta" style="margin-top:16px">Employee counts reflect contacts in your CRM. Location uses headquarters when known, otherwise employee locations.</p>
+    {% if ai_error %}<p role="alert" class="cole-error" style="margin-top:16px">{{ ai_error }}</p>{% endif %}
+    {% if ai_summary %}<div role="status" style="margin-top:20px;padding-top:16px;border-top:1px solid #e9e1dc"><strong>Current search</strong><p style="margin-top:8px">{{ ai_summary }}</p>{% if ai_acquisitions %}<p class="cole-meta" style="margin-top:8px">Only recorded, source-backed completed acquisitions with a completion date are included. SEC coverage is limited; missing results do not mean no deals occurred.</p>{% endif %}</div>{% endif %}
+  </section>
+  {% if location_unknown_count %}<p role="note" class="cole-muted" style="margin-bottom:24px;padding:16px 20px;background:#fff5df;border-radius:16px">Location data is incomplete: {{ location_unknown_count|intcomma }} compan{{ location_unknown_count|pluralize:'y,ies' }} in this directory lack usable city or state information and may be missing from these results. No matches does not mean no companies exist in that location.</p>{% endif %}
+  <form method="get" class="cole-row" style="margin-bottom:24px;flex-wrap:wrap;align-items:flex-end">
+    {% if ai_token %}<input type="hidden" name="ai" value="{{ ai_token }}">{% endif %}
+    <div class="cole-field" style="flex:1;min-width:180px;max-width:100%"><label for="company-list">List</label><select id="company-list" name="list" onchange="this.form.requestSubmit()"><option value="">All lists</option>{% for list in lists %}<option value="{{ list.pk }}"{% if selected_list.pk == list.pk %} selected{% endif %}>{{ list.name }}</option>{% endfor %}</select></div>
+    <div class="cole-field" style="flex:1;min-width:180px;max-width:100%"><label for="company-campaign">Campaign</label><select id="company-campaign" name="campaign" onchange="this.form.requestSubmit()"><option value="">All campaigns</option>{% for campaign in campaigns %}<option value="{{ campaign.pk }}"{% if selected_campaign.pk == campaign.pk %} selected{% endif %}>{{ campaign.name }}</option>{% endfor %}</select></div>
+    <button class="cole-secondary">Apply filters</button>{% if query or filters_active or ai_token or ai_error %}<a href="{% url 'companies' %}" class="cole-outline">Clear all</a>{% endif %}
+  </form>
+  <div class="cole-table-wrap"><table class="cole-table">
+    <thead><tr><th>Company</th><th>{% if filters_active %}Matching employees{% else %}Employees in CRM{% endif %}</th><th>Industry</th><th>Website</th></tr></thead>
+    <tbody>{% for company in page_obj %}<tr>
+      <td><a class="cole-row" href="{% url 'company_profile' %}?name={{ company.company_key|urlencode }}"><strong>{{ company.name }}</strong></a></td>
+      <td><a href="{% url 'company_detail' %}?name={{ company.company_key|urlencode }}" class="cole-meta" style="text-decoration:underline" aria-label="View {{ company.employees }} employees at {{ company.name }}">{{ company.employees|intcomma }}</a></td><td>{{ company.industry|default:'—' }}</td><td>{{ company.website|default:'—' }}</td>
+    </tr>{% empty %}<tr><td colspan="4"><div class="cole-empty"><h2>{% if ai_error %}Search unavailable{% elif query or filters_active or ai_token %}No matching companies{% else %}Your company directory starts here{% endif %}</h2><p>{% if ai_error %}Clear the search to browse companies or use the list and campaign filters.{% elif query or filters_active or ai_token %}Try another search, list, or campaign.{% else %}Companies appear here from your company records and your contacts’ company names.{% endif %}</p></div></td></tr>{% endfor %}</tbody>
+  </table></div>
+  <nav class="cole-pagination" aria-label="Companies pagination"><div>{% if page_obj.has_previous %}<a class="cole-outline" href="?page={{ page_obj.previous_page_number }}&ai={{ ai_token|urlencode }}&q={{ query|urlencode }}&list={{ selected_list.pk|default:"" }}&campaign={{ selected_campaign.pk|default:"" }}">Previous</a>{% endif %}</div><span class="cole-meta">Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span><div>{% if page_obj.has_next %}<a class="cole-outline" href="?page={{ page_obj.next_page_number }}&ai={{ ai_token|urlencode }}&q={{ query|urlencode }}&list={{ selected_list.pk|default:"" }}&campaign={{ selected_campaign.pk|default:"" }}">Next</a>{% endif %}</div></nav>
+</main>
+<script>
+const companyForm = document.getElementById('company-ai-form');
+const companyConversation = document.getElementById('company-ai-conversation');
+if (companyConversation) companyConversation.scrollTop = companyConversation.scrollHeight;
+document.querySelectorAll('.company-ai-example').forEach(button => button.addEventListener('click', () => {
+  document.getElementById('company-ai-prompt').value = button.dataset.prompt;
+  companyForm.requestSubmit();
+}));
+companyForm.addEventListener('submit', () => {
+  const button = document.getElementById('company-ai-submit');
+  button.disabled = true;
+  button.textContent = 'Finding companies…';
+  companyForm.setAttribute('aria-busy', 'true');
+});
+</script>
+{% endblock %}

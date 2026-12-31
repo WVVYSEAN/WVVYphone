@@ -1,0 +1,37 @@
+# The daily outreach job.
+#
+# A separate config file because railway.toml — the default one every service in this
+# repo picks up — sets a gunicorn startCommand, and config-as-code overrides whatever
+# start command is set on the service in the dashboard. That is why the service meant
+# to be the sender sat there running a third redundant copy of the web server while
+# the hopper went untouched for a week: its dashboard start command said
+# `manage.py drain_hopper` and was quietly losing to this repo's railway.toml.
+#
+# Point a service at this file (Settings → Config as code) and it becomes the cron
+# instead. Nothing else in the repo should use it.
+#
+# run_outreach rather than drain_hopper, deliberately. drain_hopper only sends first
+# touches; the follow-up steps of a sequence are run_sequences' job, and the two share
+# one daily cap through run_outreach. A cron pointed at drain_hopper alone would keep
+# starting new conversations and never finish the ones already promised.
+#
+# Daily, not weekdays-only, because run_outreach already skips Saturday and Sunday
+# itself. Keeping that rule in the code rather than duplicating it in cron syntax means
+# there is one place to change it and no way for the two to disagree.
+#
+# Sends at 9am US Eastern. That is 13:00 UTC in summer and 14:00 UTC in winter, and
+# cron only speaks UTC, so it fires at both and `--scheduled` makes the command keep
+# whichever one is 9am in New York and exit at once on the other. That way the clock
+# change needs no edit here. (It used to be 16:00 UTC, 9am Pacific.)
+#
+# The explicit venv path matches railway.toml: railpack installs into /app/.venv and a
+# bare `python` does not reliably resolve to it.
+
+[deploy]
+cronSchedule = "0 13,14 * * *"
+startCommand = "/app/.venv/bin/python manage.py run_outreach --scheduled"
+
+# A cron run is meant to finish and stay finished. Without this, Railway restarts the
+# container the moment the command exits, and a job that sends 40 emails per run
+# becomes a job that sends 40 emails per restart.
+restartPolicyType = "NEVER"

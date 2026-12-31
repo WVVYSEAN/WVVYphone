@@ -1,0 +1,59 @@
+<style>
+.registration-info>summary{display:flex;align-items:center;justify-content:space-between;gap:16px;cursor:pointer;list-style:none}
+.registration-info>summary::-webkit-details-marker{display:none}
+.registration-info>summary:focus-visible{outline:3px solid #5138ff;outline-offset:6px;border-radius:6px}
+.registration-info .registration-arrow{width:22px;height:22px;flex-shrink:0;transition:transform .18s ease}
+.registration-info[open]>summary .registration-arrow{transform:rotate(180deg)}
+.registration-info-body{margin-top:20px}
+</style>
+<details class="cole-card registration-info" id="gleif" {% if gleif_searched or gleif_error %}open{% endif %}>
+<summary><h2>Registration Info</h2><svg class="registration-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+<div class="registration-info-body">
+  {% if company.gleif_data.identity_audit %}<p class="cole-meta">Identity audit: {{ company.gleif_data.identity_audit.status }}. Brand, registered entities, and contact employers are checked separately.</p>{% endif %}
+  {% for entity in company.gleif_data.entities %}
+  <div style="margin:16px 0;padding:16px;border:1px solid #eae2dd;border-radius:16px">
+    <h3>{{ entity.legal_name }}</h3><p><strong>{{ entity.role }}</strong> &middot; Association verified</p>
+    <p class="cole-meta">{{ entity.scope_note }}</p>
+    <dl class="cole-details"><dt>LEI</dt><dd>{{ entity.registration.lei|default:'Not found' }}</dd><dt>Registration number</dt><dd>{{ entity.registration.registration_number|default:'Not reported' }}</dd><dt>Jurisdiction</dt><dd>{{ entity.registration.jurisdiction|default:'Not reported' }}</dd><dt>Headquarters of this entity</dt><dd>{{ entity.registration.headquarters|default:'Not reported' }}</dd><dt>Registered address</dt><dd>{{ entity.registration.legal_address|default:'Not reported' }}</dd><dt>Legal form code</dt><dd>{{ entity.registration.legal_form|default:'Not reported' }}</dd><dt>Entity status</dt><dd>{{ entity.registration.entity_status|default:'Not reported' }}</dd><dt>LEI status</dt><dd>{{ entity.registration.registration_status|default:'Not reported' }}</dd><dt>Source updated</dt><dd>{{ entity.registration.source_updated|default:'Not reported' }}</dd></dl>
+    <p>{{ entity.evidence_summary }}</p><a href="{{ entity.evidence_url }}" target="_blank" rel="noopener noreferrer">Official relationship evidence</a>{% if entity.registration.source_url %} &middot; <a href="{{ entity.registration.source_url }}" target="_blank" rel="noopener noreferrer">GLEIF registration</a>{% endif %}
+  </div>
+  {% endfor %}
+  <p class="cole-meta">Review the exact legal entity. Fund managers, funds, and subsidiaries may have separate LEIs.</p>
+  {% if company.lei %}
+  <dl class="cole-details">
+    <dt>Legal name</dt><dd>{{ company.gleif_data.legal_name }}</dd>
+    <dt>LEI</dt><dd>{{ company.lei }}</dd>
+    <dt>Other names</dt><dd>{% for name in company.gleif_data.other_names %}{{ name }}{% if not forloop.last %}, {% endif %}{% empty %}Not reported{% endfor %}</dd>
+    <dt>Legal jurisdiction</dt><dd>{{ company.gleif_data.jurisdiction|default:'Not reported' }}</dd>
+    <dt>Business registry</dt><dd>{{ company.gleif_data.registry|default:'Not reported' }}</dd>
+    <dt>Registration number</dt><dd>{{ company.gleif_data.registration_number|default:'Not reported' }}</dd>
+    <dt>Legal form</dt><dd>{{ company.gleif_data.legal_form|default:'Not reported' }}</dd>
+    <dt>Initial LEI registration</dt><dd>{{ company.gleif_data.initial_registration|default:'Not reported' }}</dd>
+    <dt>Next LEI renewal</dt><dd>{{ company.gleif_data.next_renewal|default:'Not reported' }}</dd>
+    <dt>Entity status</dt><dd>{{ company.gleif_data.entity_status }}</dd>
+    <dt>LEI registration</dt><dd>{{ company.gleif_data.registration_status }}</dd>
+    <dt>GLEIF headquarters</dt><dd>{{ company.gleif_data.headquarters|default:'Not reported' }}</dd>
+    <dt>Registered address</dt><dd>{{ company.gleif_data.legal_address|default:'Not reported' }}</dd>
+    <dt>Last checked</dt><dd>{{ company.gleif_verified_at|date:'M j, Y, g:i a' }}</dd>
+    <dt>Source updated</dt><dd>{{ company.gleif_data.source_updated }}</dd>
+  </dl>
+  {% if company.gleif_data.match_scope %}<p><strong>{{ company.gleif_data.match_scope }}</strong></p><p class="cole-meta">{{ company.gleif_data.match_evidence }}</p><p><a href="{{ company.gleif_data.match_source }}" target="_blank" rel="noopener noreferrer">Official identity evidence</a></p>{% endif %}
+  {% if company.gleif_data.sec_entity_note %}<p class="cole-meta">{{ company.gleif_data.sec_entity_note }}</p>{% endif %}
+  <a href="{{ company.gleif_data.source_url }}" target="_blank" rel="noopener noreferrer">View GLEIF source</a>
+  <h3 style="margin-top:20px">Ownership relationships</h3>
+  <p class="cole-meta">Source links show available relationships or disclosure exceptions. Missing disclosure does not mean there is no parent.</p>
+  {% for relation in company.gleif_data.relationships %}<p><a href="{{ relation.url }}" target="_blank" rel="noopener noreferrer">{{ relation.label }}</a></p>{% empty %}<p class="cole-meta">No relationship links reported.</p>{% endfor %}
+  {% else %}{% if not company.gleif_data.entities %}<p class="cole-muted">{% if company.gleif_data.resolution_status %}Registration information could not yet be verified. {{ company.gleif_data.resolution_reason }}{% else %}Registration research is pending. Verified legal entity information will appear here when available.{% endif %}</p>{% endif %}{% endif %}
+  {% if gleif_error %}<p class="cole-error" role="alert">{{ gleif_error }}</p>{% endif %}
+  {% if is_workspace_admin %}
+  <details {% if gleif_searched or gleif_error %}open{% endif %}><summary class="cole-meta" style="cursor:pointer;margin-top:16px">Manage registration match</summary>
+  {% if company.lei %}<form method="post" style="margin-top:16px">{% csrf_token %}<input type="hidden" name="action" value="gleif_refresh"><button class="cole-outline">Refresh GLEIF data</button></form>{% endif %}
+  <form method="post" class="cole-stack" style="margin-top:16px">{% csrf_token %}<input type="hidden" name="action" value="gleif_search"><label for="gleif-name">Search legal entities</label><input id="gleif-name" name="legal_name" value="{{ company_name }}" maxlength="200"><button class="cole-secondary">Find GLEIF matches</button></form>
+  {% for candidate in gleif_candidates %}
+  <div style="margin-top:16px;padding-top:16px;border-top:1px solid #eae2dd"><strong>{{ candidate.legal_name }}</strong><p class="cole-meta">{{ candidate.lei }} · {{ candidate.registration_status }}</p><p>Headquarters: {{ candidate.headquarters|default:'Not reported' }}</p><p class="cole-meta">Registered address: {{ candidate.legal_address|default:'Not reported' }}</p>
+  <form method="post" class="cole-stack">{% csrf_token %}<input type="hidden" name="action" value="gleif_connect"><input type="hidden" name="lei" value="{{ candidate.lei }}"><label><input type="checkbox" name="confirm_match" value="yes" required> This is the correct legal entity</label><button class="cole-secondary">Save reviewed match</button></form></div>
+  {% empty %}{% if gleif_searched and not gleif_error %}<p class="cole-muted">No matching legal entities. Try the registered legal name. Not every company has an LEI.</p>{% endif %}{% endfor %}
+  </details>
+  {% endif %}
+</div>
+</details>

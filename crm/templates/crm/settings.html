@@ -1,6 +1,6 @@
 {% extends "crm/base.html" %}
 
-{% block title %}Settings — WVVYphone{% endblock %}
+{% block title %}Settings — WVVYReach{% endblock %}
 
 {% block content %}
 <div class="flex min-h-screen">
@@ -103,6 +103,31 @@
         </div>
       </div>
 
+      <!-- Prospeo -->
+      <div class="wvvy-card overflow-hidden">
+        <div class="px-6 py-4" style="border-bottom:1px solid var(--border-subtle)">
+          <h2 class="wvvy-section-label" style="font-size:0.75rem;font-weight:700">Prospeo — Lead Search</h2>
+          <p class="text-xs mt-0.5" style="color:var(--text-tertiary)">Search Prospeo's database and import contacts with verified emails.</p>
+        </div>
+        <div class="px-6 py-5 space-y-4">
+          <div>
+            <label class="block text-xs font-semibold text-zinc-400 mb-1.5">API Key</label>
+            <input type="password" data-str-field="prospeo_api_key" value="{{ settings.prospeo_api_key }}"
+                   placeholder="••••••••••••••••••••••••" autocomplete="new-password"
+                   class="wvvy-input font-mono" />
+            <p class="text-xs text-zinc-500 mt-1">Found in your Prospeo dashboard under API.</p>
+          </div>
+          {% if settings.prospeo_api_key %}
+          <a href="/leads/search/" class="inline-flex items-center gap-1.5 text-sm text-zinc-300 hover:text-white font-medium transition">
+            Open Lead Search
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/>
+            </svg>
+          </a>
+          {% endif %}
+        </div>
+      </div>
+
       <div class="flex justify-end">
         <button onclick="saveSettings()" class="wvvy-btn-primary">Save Changes</button>
       </div>
@@ -128,7 +153,10 @@
                    placeholder="yourdomain.com"
                    class="wvvy-input" />
             <p class="text-xs text-zinc-500 mt-1">
-              When set, outgoing emails use <code class="bg-zinc-800 border border-zinc-700 px-1 rounded">reply+{contact_id}@yourdomain.com</code> as the reply-to address.
+              When set, every outgoing email uses <code class="bg-zinc-800 border border-zinc-700 px-1 rounded">reply+{contact_id}@yourdomain.com</code> as its reply-to address,
+              so recipients see your domain when they hit reply. The domain has to be able to receive mail —
+              in Resend that means turning on receiving and adding the inbound MX record.
+              Leave it blank to use the shared inbound domain instead.
             </p>
           </div>
           <div class="rounded-lg border border-zinc-800 bg-zinc-800/50 px-4 py-3 space-y-2">
@@ -139,7 +167,7 @@
               <li>Set it to POST inbound messages as JSON to:<br>
                 <code class="bg-zinc-800 border border-zinc-700 px-1 rounded mt-1 inline-block">{{ request.scheme }}://{{ request.get_host }}/api/webhook/inbound/</code>
               </li>
-              <li>WVVYphone will automatically log a <strong class="text-white">Reply Received</strong> touchpoint.</li>
+              <li>WVVYReach will automatically log a <strong class="text-white">Reply Received</strong> touchpoint.</li>
             </ol>
           </div>
           <div class="rounded-lg border border-zinc-700 bg-zinc-800/50 px-4 py-3">
@@ -159,26 +187,26 @@
           <div>
             <label class="block text-xs font-semibold text-zinc-400 mb-1.5">API Key</label>
             <input type="password" id="resend-api-key" data-str-field="resend_api_key" value="{{ settings.resend_api_key }}"
-                   placeholder="re_••••••••••••••••••••••••" autocomplete="new-password"
+                   placeholder="••••••••••••••••••••••••" autocomplete="new-password"
                    class="wvvy-input font-mono" />
-            <p class="text-xs text-zinc-500 mt-1">Found in your Resend dashboard under API Keys.</p>
+            <p class="text-xs text-zinc-500 mt-1">Found in your Resend account under API Keys (starts with <code class="bg-zinc-800 border border-zinc-700 px-1 rounded">re_</code>).</p>
           </div>
           <div>
             <label class="block text-xs font-semibold text-zinc-400 mb-1.5">From Address <span class="font-normal text-zinc-500">(your account)</span></label>
             <input type="text" data-str-field="from_email" value="{{ profile.from_email }}"
                    placeholder="Your Name &lt;you@yourdomain.com&gt;"
                    class="wvvy-input" />
-            <p class="text-xs text-zinc-500 mt-1">Your personal sending address — must be from a domain verified in Resend.</p>
+            <p class="text-xs text-zinc-500 mt-1">Your personal sending address — must be on a domain verified in Resend.</p>
           </div>
           <div>
             <label class="block text-xs font-semibold text-zinc-400 mb-1.5">Webhook Signing Secret <span class="font-normal text-zinc-500">(optional — for open tracking)</span></label>
             <input type="password" data-str-field="resend_webhook_secret" value="{{ settings.resend_webhook_secret }}"
-                   placeholder="whsec_••••••••••••••••••••••••" autocomplete="new-password"
+                   placeholder="whsec_••••••••••••••••••••" autocomplete="new-password"
                    class="wvvy-input font-mono" />
             <p class="text-xs text-zinc-500 mt-1">
               In Resend, add a webhook endpoint:
               <code class="bg-zinc-800 border border-zinc-700 px-1 rounded">{{ request.scheme }}://{{ request.get_host }}/api/webhook/resend/</code>
-              — subscribe to <code class="bg-zinc-800 border border-zinc-700 px-1 rounded">email.opened</code>.
+              — subscribe to <code class="bg-zinc-800 border border-zinc-700 px-1 rounded">email.opened</code> events, then paste the signing secret (<code class="bg-zinc-800 border border-zinc-700 px-1 rounded">whsec_…</code>) here.
             </p>
           </div>
         </div>
@@ -192,108 +220,6 @@
     <!-- ══ OUTREACH ══ -->
     <div id="section-outreach" class="space-y-6 hidden">
       <h1 class="text-lg font-bold" style="color:var(--text-primary)">Outreach</h1>
-
-      <!-- Auto-Send Outreach — prominent card -->
-      <div id="auto-send-card" class="wvvy-card overflow-hidden transition-all"
-           style="border-color:{% if profile.outreach_enabled %}rgba(245,158,11,.5){% else %}var(--border-default){% endif %}">
-        <div class="px-6 py-5 flex items-start justify-between gap-6">
-          <div class="flex-1 min-w-0">
-            <div class="flex items-center gap-2 mb-1.5">
-              <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"
-                   style="color:var(--amber)">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                      d="M13 10V3L4 14h7v7l9-11h-7z"/>
-              </svg>
-              <h2 style="font-size:.875rem;font-weight:700;color:var(--text-primary)">Auto-Send Outreach</h2>
-              <span id="auto-send-badge"
-                    style="font-size:.625rem;font-weight:800;letter-spacing:.08em;padding:2px 7px;border-radius:99px;
-                           {% if profile.outreach_enabled %}background:rgba(245,158,11,.15);color:var(--amber);border:1px solid rgba(245,158,11,.4)
-                           {% else %}background:var(--bg-card);color:var(--text-tertiary);border:1px solid var(--border-subtle){% endif %}">
-                {% if profile.outreach_enabled %}ACTIVE{% else %}OFF{% endif %}
-              </span>
-            </div>
-            <p class="text-xs leading-relaxed" style="color:var(--text-tertiary)">
-              Automatically sends your outreach email to every new lead imported from Advanced Search — with no manual review step. Requires a verified Resend domain and a saved email template below.
-            </p>
-          </div>
-
-          <!-- Large toggle -->
-          <div class="flex flex-col items-center gap-1.5 flex-shrink-0 pt-0.5">
-            <label class="relative cursor-pointer select-none" for="outreach-enabled">
-              <input type="checkbox" id="outreach-enabled" class="sr-only peer"
-                     {% if profile.outreach_enabled %}checked{% endif %}
-                     onchange="handleAutoSendToggle(this)">
-              <div class="w-14 h-7 rounded-full transition-colors peer-checked:bg-amber-500"
-                   style="background:var(--bg-card);border:1px solid var(--border-default)"></div>
-              <div class="absolute top-1 left-1 w-5 h-5 rounded-full shadow transition-all peer-checked:translate-x-7"
-                   style="background:#71717a" id="auto-send-knob"></div>
-            </label>
-            <span class="text-xs font-semibold" id="auto-send-label"
-                  style="color:{% if profile.outreach_enabled %}var(--amber){% else %}var(--text-tertiary){% endif %}">
-              {% if profile.outreach_enabled %}On{% else %}Off{% endif %}
-            </span>
-            <input type="hidden" id="outreach-enabled-val" data-bool-field="outreach_enabled"
-                   value="{% if profile.outreach_enabled %}1{% endif %}">
-          </div>
-        </div>
-      </div>
-
-      <!-- Confirmation modal for enabling auto-send -->
-      <div id="auto-send-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4">
-        <div class="absolute inset-0 bg-black/80 backdrop-blur-md" onclick="cancelAutoSend()"></div>
-        <div class="relative w-full max-w-md rounded-2xl overflow-hidden"
-             style="background:var(--bg-overlay);border:1px solid rgba(245,158,11,.4);box-shadow:0 0 0 1px rgba(245,158,11,.15),0 24px 64px rgba(0,0,0,.7)">
-          <div class="px-6 pt-6 pb-2 flex items-start gap-3">
-            <div class="flex-shrink-0 w-10 h-10 rounded-xl flex items-center justify-center"
-                 style="background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.3)">
-              <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="color:var(--amber)">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                      d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/>
-              </svg>
-            </div>
-            <div>
-              <h3 style="font-size:1rem;font-weight:700;color:var(--text-primary)">Enable Auto-Send?</h3>
-              <p class="text-xs mt-0.5" style="color:var(--text-tertiary)">This will send emails automatically</p>
-            </div>
-          </div>
-          <div class="px-6 py-4 space-y-3">
-            <p class="text-sm leading-relaxed" style="color:var(--text-secondary)">
-              With auto-send enabled, <strong style="color:var(--text-primary)">every lead imported from Advanced Search will receive your outreach email immediately</strong> — without any review step.
-            </p>
-            <ul class="space-y-2">
-              <li class="flex items-start gap-2 text-xs" style="color:var(--text-tertiary)">
-                <svg class="w-3.5 h-3.5 flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="color:var(--amber)">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/>
-                </svg>
-                Emails send the moment an import completes — no second chance to review
-              </li>
-              <li class="flex items-start gap-2 text-xs" style="color:var(--text-tertiary)">
-                <svg class="w-3.5 h-3.5 flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="color:var(--amber)">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/>
-                </svg>
-                Requires a verified Resend domain and a completed email template saved below
-              </li>
-              <li class="flex items-start gap-2 text-xs" style="color:var(--text-tertiary)">
-                <svg class="w-3.5 h-3.5 flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="color:var(--cyan)">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/>
-                </svg>
-                You can turn this off at any time from this page
-              </li>
-            </ul>
-          </div>
-          <div class="px-6 pb-6 flex gap-3">
-            <button onclick="cancelAutoSend()"
-                    class="flex-1 wvvy-btn-ghost text-sm" style="padding:.6rem 1rem">
-              Cancel
-            </button>
-            <button onclick="confirmAutoSend()"
-                    class="flex-1 text-sm font-semibold rounded-xl transition"
-                    style="padding:.6rem 1rem;background:rgba(245,158,11,.15);color:var(--amber);border:1px solid rgba(245,158,11,.4)">
-              Yes, enable auto-send
-            </button>
-          </div>
-        </div>
-      </div>
 
       <!-- Calendar Link -->
       <div class="wvvy-card overflow-hidden">
@@ -348,32 +274,35 @@
         </div>
       </div>
 
-      <!-- Backup Outreach -->
+      <!-- Hopper / Daily Send Cap -->
       <div class="wvvy-card overflow-hidden">
-        <div class="px-6 py-4 flex items-center justify-between" style="border-bottom:1px solid var(--border-subtle)">
-          <div>
-            <h2 class="wvvy-section-label" style="font-size:0.75rem;font-weight:700">Backup Outreach</h2>
-            <p class="text-xs mt-0.5" style="color:var(--text-tertiary)">Re-sends outreach to any contacts from the last Advanced Search import that didn't receive an email.</p>
-          </div>
-          <button type="button" onclick="runBackupOutreach()"
-                  id="backup-outreach-btn" class="wvvy-btn-ghost text-sm shrink-0"
-                  {% if active_backup_job %}disabled{% endif %}>
-            {% if active_backup_job %}Running…{% else %}Run{% endif %}
-          </button>
+        <div class="px-6 py-4" style="border-bottom:1px solid var(--border-subtle)">
+          <h2 class="wvvy-section-label" style="font-size:0.75rem;font-weight:700">Daily send cap</h2>
+          <p class="text-xs mt-0.5" style="color:var(--text-tertiary)">Imported leads wait in the Hopper until you press Start Sequence there. Once started, this many get their first email {% if warming_weekends %}each day, including weekends{% else %}each weekday{% endif %} and move to Cold Lead. {% if not warming_enabled %}Set to 0 to pause sending entirely.{% endif %}</p>
         </div>
-        <!-- Progress bar (hidden when idle) -->
-        <div id="backup-outreach-progress" class="px-6 py-4 {% if not active_backup_job %}hidden{% endif %}">
-          <div class="space-y-2">
-            <div class="flex items-center justify-between text-xs" style="color:var(--text-secondary)">
-              <span id="backup-progress-label">{% if active_backup_job %}Emailing…{% endif %}</span>
-              <span id="backup-progress-pct">{% if active_backup_job %}0%{% endif %}</span>
-            </div>
-            <div class="h-2 rounded-full overflow-hidden" style="background:var(--bg-card);border:1px solid var(--border-subtle)">
-              <div id="backup-progress-bar" class="h-full rounded-full bg-blue-500 transition-all duration-500" style="width:0%"></div>
-            </div>
-          </div>
+        <div class="px-6 py-5 flex items-center gap-3">
+          {# While a warming plan is running it owns this number, so the input is shown
+             as the derived value and cannot be edited. Two editable fields both
+             claiming to be the daily cap is how a ramp gets silently overridden. #}
+          <input type="number" min="0" max="10000" step="1"
+                 {% if not warming_enabled %}data-field="cold_lead_emails_per_day"{% endif %}
+                 value="{{ warming_cap }}"
+                 {% if warming_enabled %}disabled{% endif %}
+                 class="wvvy-input font-semibold" style="width:6rem" />
+          <span class="text-xs" style="color:var(--text-tertiary)">emails / {% if warming_weekends %}day{% else %}weekday{% endif %}</span>
+          {% if not warming_enabled %}
+          <button type="button" onclick="saveSettings()" class="wvvy-btn-primary text-sm ml-auto">Save</button>
+          {% endif %}
         </div>
-        <div id="backup-outreach-result" class="hidden px-6 py-3 text-sm" style="color:var(--text-secondary)"></div>
+        {% if warming_enabled %}
+        <div class="px-6 pb-5 -mt-2">
+          <p class="text-xs" style="color:var(--text-tertiary)">
+            Set by the warming plan, currently on stage {{ warming_stage }} of {{ warming_stages }}.
+            Change it from <a href="/" class="underline" style="color:var(--cyan)">Domain Warming</a>
+            on the dashboard.
+          </p>
+        </div>
+        {% endif %}
       </div>
 
       <!-- Outreach Attachments (workspace-level: applied to drip emails + fallback outreach) -->
@@ -524,114 +453,6 @@
         </div>
       </div>
 
-      <!-- Templates List -->
-      <div class="wvvy-card overflow-hidden">
-        <div class="px-6 py-4 flex items-center justify-between" style="border-bottom:1px solid var(--border-subtle)">
-          <div>
-            <h2 class="wvvy-section-label" style="font-size:0.75rem;font-weight:700">Email Templates</h2>
-            <p class="text-xs mt-0.5" style="color:var(--text-tertiary)">Select a template when adding cold leads — the default template is used automatically</p>
-          </div>
-          <button onclick="openTemplateEditor(null)" class="wvvy-btn-primary text-sm">+ New Template</button>
-        </div>
-        <div id="tmpl-list" class="divide-y" style="border-color:var(--border-subtle)">
-          {% for tmpl in email_templates %}
-          <div id="tmpl-row-{{ tmpl.id }}" class="px-6 py-4 flex items-center gap-3">
-            <div class="flex-1 min-w-0">
-              <p class="text-sm font-semibold" style="color:var(--text-primary)">{{ tmpl.name }}</p>
-              <p class="text-xs truncate mt-0.5" style="color:var(--text-tertiary)">{{ tmpl.subject }}</p>
-            </div>
-            <div class="flex items-center gap-2 flex-shrink-0">
-              {% if tmpl.is_default %}
-              <span class="wvvy-badge wvvy-badge-cyan">Default</span>
-              {% else %}
-              <button onclick="setDefaultTemplate({{ tmpl.id }})"
-                      class="text-xs font-medium transition" style="color:var(--text-tertiary)">Set Default</button>
-              {% endif %}
-              <button onclick="openTemplateEditor({{ tmpl.id }})"
-                      class="text-xs font-semibold" style="color:var(--cyan)">Edit</button>
-              <button onclick="deleteTemplate({{ tmpl.id }})"
-                      class="text-xs font-medium" style="color:var(--rose)">Delete</button>
-            </div>
-          </div>
-          {% empty %}
-          <div id="tmpl-empty" class="px-6 py-8 text-center text-sm" style="color:var(--text-tertiary)">No templates yet.</div>
-          {% endfor %}
-        </div>
-      </div>
-
-      <!-- Template Editor (inline, hidden by default) -->
-      <div id="tmpl-editor" class="wvvy-card overflow-hidden hidden">
-        <div class="px-6 py-4 flex items-center justify-between" style="border-bottom:1px solid var(--border-subtle)">
-          <h2 id="tmpl-editor-title" class="wvvy-section-label" style="font-size:0.75rem;font-weight:700">New Template</h2>
-          <button onclick="closeTemplateEditor()" class="wvvy-btn-ghost" style="padding:0.2rem 0.5rem;border:none">✕</button>
-        </div>
-        <div class="px-6 py-5 space-y-4">
-          <input type="hidden" id="tmpl-id">
-          <div class="grid grid-cols-2 gap-4">
-            <div>
-              <label class="block text-xs font-semibold mb-1.5" style="color:var(--text-tertiary)">Template Name</label>
-              <input type="text" id="tmpl-name" placeholder="e.g. Cold Outreach v1" class="wvvy-input">
-            </div>
-            <div class="flex items-end">
-              <label class="flex items-center gap-2 cursor-pointer select-none pb-2">
-                <input type="checkbox" id="tmpl-is-default" class="rounded">
-                <span class="text-sm" style="color:var(--text-secondary)">Set as default</span>
-              </label>
-            </div>
-          </div>
-
-          <!-- Variables -->
-          <div>
-            <p class="text-xs font-semibold mb-2" style="color:var(--text-tertiary)">Variables — click to insert at cursor:</p>
-            <div class="flex flex-wrap gap-2">
-              {% for var in outreach_vars %}
-              <button type="button" onclick="insertTmplVar('{{ var.key }}')"
-                      class="px-2.5 py-1 rounded-md text-xs font-mono font-semibold transition"
-                      style="background:var(--bg-card);color:var(--text-secondary);border:1px solid var(--border-default)">
-                {{ var.key }}<span style="color:var(--text-tertiary)" class="font-sans font-normal ml-1">{{ var.label }}</span>
-              </button>
-              {% endfor %}
-            </div>
-          </div>
-
-          <div>
-            <label class="block text-xs font-semibold mb-1.5" style="color:var(--text-tertiary)">Subject</label>
-            <input type="text" id="tmpl-subject" placeholder="e.g. Quick question for &#123;&#123;company&#125;&#125;"
-                   class="wvvy-input" onfocus="tmplActiveField = this">
-          </div>
-          <div>
-            <label class="block text-xs font-semibold mb-1.5" style="color:var(--text-tertiary)">
-              Body
-              <span class="font-normal ml-1" style="color:var(--text-tertiary)">(HTML supported — use &lt;p&gt;, &lt;img src="..."&gt;, etc.)</span>
-            </label>
-            <textarea id="tmpl-body" rows="12"
-                      placeholder="Hi &#123;&#123;first_name&#125;&#125;,&#10;&#10;..."
-                      class="wvvy-input resize-y font-mono text-xs"
-                      onfocus="tmplActiveField = this"></textarea>
-          </div>
-
-          <!-- Template Attachments -->
-          <div id="tmpl-att-section" class="hidden">
-            <div class="flex items-center justify-between mb-2">
-              <label class="block text-xs font-semibold" style="color:var(--text-tertiary)">Attachments</label>
-              <div>
-                <input type="file" id="tmpl-att-input" class="hidden" multiple onchange="uploadTemplateAttachments(this)">
-                <button type="button" onclick="document.getElementById('tmpl-att-input').click()"
-                        class="text-xs font-medium transition" style="color:var(--cyan)">+ Add File</button>
-              </div>
-            </div>
-            <div id="tmpl-att-list" class="rounded-lg divide-y" style="border:1px solid var(--border-subtle);border-color:var(--border-subtle)">
-              <div id="tmpl-att-empty" class="px-4 py-3 text-xs" style="color:var(--text-tertiary)">No attachments yet.</div>
-            </div>
-            <div id="tmpl-att-upload-status" class="text-xs mt-1 hidden" style="color:var(--cyan)"></div>
-          </div>
-
-          <div class="flex items-center justify-between pt-2">
-            <button type="button" onclick="closeTemplateEditor()" class="wvvy-btn-ghost">Cancel</button>
-            <button type="button" onclick="saveTemplate()" class="wvvy-btn-primary">Save Template</button>
-          </div>
-        </div>
-      </div>
     </div>
 
     <!-- ══ WORKSPACE ══ -->
@@ -643,12 +464,12 @@
       <div class="wvvy-card overflow-hidden">
         <div class="px-6 py-4" style="border-bottom:1px solid var(--border-subtle)">
           <h2 class="wvvy-section-label" style="font-size:0.75rem;font-weight:700">Workspace Logo</h2>
-          <p class="text-xs mt-0.5" style="color:var(--text-tertiary)">Replaces the "WVVYphone" text in the navigation bar</p>
+          <p class="text-xs mt-0.5" style="color:var(--text-tertiary)">Replaces the "WVVYReach" text in the navigation bar</p>
         </div>
         <div class="px-6 py-5 flex items-center gap-5">
           <div id="logo-preview" class="w-14 h-14 rounded-xl border border-zinc-700 bg-zinc-800 flex items-center justify-center overflow-hidden flex-shrink-0">
             {% if workspace.logo %}
-            <img src="{{ workspace.logo }}" alt="{{ workspace.name }}" class="w-full h-full object-contain">
+            <img src="{{ workspace.logo.url }}" alt="{{ workspace.name }}" class="w-full h-full object-contain">
             {% else %}
             <span class="text-zinc-500 text-xl font-bold">{{ workspace.name|first|upper }}</span>
             {% endif %}
@@ -699,6 +520,28 @@
             </div>
           </div>
           {% endfor %}
+
+          {% comment %}
+          Invited but not yet signed in. Previously absent, so an admin who invited
+          someone had no way to tell the difference between "they haven't got round to
+          it" and "that invite never arrived" — and no way to send it again short of
+          retyping the address into the form below.
+          {% endcomment %}
+          {% for inv in pending_invites %}
+          <div class="px-6 py-4 flex items-center justify-between gap-4">
+            <div>
+              <p class="text-sm font-semibold" style="color:var(--text-secondary)">{{ inv.email }}</p>
+              <p class="text-xs" style="color:var(--text-tertiary)">Invited &middot; hasn't signed in yet</p>
+            </div>
+            <div class="flex items-center gap-3">
+              <span class="text-xs font-semibold px-2 py-1 rounded-md bg-zinc-800 text-zinc-400">
+                {{ inv.role|default:"member"|title }}
+              </span>
+              <button onclick="resendInvite('{{ inv.email|escapejs }}', '{{ inv.role|default:"member"|escapejs }}')"
+                      class="text-xs font-medium transition" style="color:var(--cyan)">Resend</button>
+            </div>
+          </div>
+          {% endfor %}
         </div>
         <div class="px-6 py-4 border-t border-zinc-800">
           <p class="text-xs font-semibold text-zinc-400 mb-3">Invite someone</p>
@@ -741,7 +584,7 @@
       <div class="flex items-center justify-between">
         <div>
           <h1 class="text-lg font-bold" style="color:var(--text-primary)">WVVY Only</h1>
-          <p class="text-xs text-amber-500 mt-0.5">Visible to WVVY master accounts only</p>
+          <p class="text-xs text-amber-500 mt-0.5">Visible to seanconormcdonnell@gmail.com only</p>
         </div>
         <button onclick="saveSettings()" class="wvvy-btn-primary">Save Changes</button>
       </div>
@@ -756,13 +599,13 @@
           <div>
             <label class="block text-xs font-semibold text-zinc-400 mb-1.5">API Key</label>
             <input type="password" data-str-field="resend_api_key" value="{{ settings.resend_api_key }}"
-                   placeholder="re_••••••••••••••••••••••••" autocomplete="new-password"
+                   placeholder="••••••••••••••••••••••••" autocomplete="new-password"
                    class="wvvy-input font-mono" />
           </div>
           <div>
             <label class="block text-xs font-semibold text-zinc-400 mb-1.5">Webhook Signing Secret <span class="font-normal text-zinc-500">(optional)</span></label>
             <input type="password" data-str-field="resend_webhook_secret" value="{{ settings.resend_webhook_secret }}"
-                   placeholder="whsec_••••••••••••••••••••••••" autocomplete="new-password"
+                   placeholder="whsec_••••••••••••••••••••" autocomplete="new-password"
                    class="wvvy-input font-mono" />
             <p class="text-xs text-zinc-500 mt-1">
               Webhook endpoint: <code class="bg-zinc-800 border border-zinc-700 px-1 rounded">{{ request.scheme }}://{{ request.get_host }}/api/webhook/resend/</code>
@@ -774,95 +617,6 @@
 
       <div class="flex justify-end">
         <button onclick="saveSettings()" class="wvvy-btn-primary">Save Changes</button>
-      </div>
-
-      <!-- Provision a new company -->
-      <div class="wvvy-card overflow-hidden">
-        <div class="px-6 py-4" style="border-bottom:1px solid var(--border-subtle)">
-          <h2 class="wvvy-section-label" style="font-size:0.75rem;font-weight:700">Provision a New Company</h2>
-          <p class="text-xs mt-0.5" style="color:var(--text-tertiary)">
-            Creates an isolated workspace with its own leads, contacts and team. Saved immediately — the Save Changes button above does not apply here.
-          </p>
-        </div>
-        <div class="px-6 py-5 space-y-4">
-
-          <div class="grid sm:grid-cols-2 gap-4">
-            <div>
-              <label class="block text-xs font-semibold text-zinc-400 mb-1.5">Company Name <span class="text-red-500">*</span></label>
-              <input type="text" id="prov-name" placeholder="e.g. Pend" class="wvvy-input" />
-            </div>
-            <div>
-              <label class="block text-xs font-semibold text-zinc-400 mb-1.5">Owner Email <span class="text-red-500">*</span></label>
-              <input type="email" id="prov-owner" placeholder="owner@company.com" class="wvvy-input" />
-            </div>
-          </div>
-
-          <div>
-            <label class="block text-xs font-semibold text-zinc-400 mb-1.5">
-              Copy Settings From
-              <span class="font-normal text-zinc-500">— API keys, templates, AI config and thresholds</span>
-            </label>
-            <select id="prov-copy-from" class="wvvy-input">
-              {% for ws in all_workspaces %}
-              <option value="{{ ws.pk }}" {% if ws.pk == workspace.pk %}selected{% endif %}>{{ ws.name }}</option>
-              {% endfor %}
-              <option value="">Start blank — configure its own keys later</option>
-            </select>
-            <p class="text-xs text-zinc-500 mt-1">
-              A blank company cannot send email until a Resend API key is added to its own settings.
-            </p>
-          </div>
-
-          <div class="grid sm:grid-cols-2 gap-4">
-            <div>
-              <label class="block text-xs font-semibold text-zinc-400 mb-1.5">
-                Admins <span class="font-normal text-zinc-500">— can invite and remove members</span>
-              </label>
-              <textarea id="prov-admins" rows="2" placeholder="admin@company.com, admin2@company.com"
-                        class="wvvy-input resize-none"></textarea>
-            </div>
-            <div>
-              <label class="block text-xs font-semibold text-zinc-400 mb-1.5">
-                Members <span class="font-normal text-zinc-500">— full CRM access</span>
-              </label>
-              <textarea id="prov-members" rows="2" placeholder="user@company.com&#10;user2@company.com"
-                        class="wvvy-input resize-none"></textarea>
-            </div>
-          </div>
-
-          <div class="flex items-center justify-between pt-1">
-            <p class="text-xs" style="color:var(--text-tertiary)">
-              Everyone listed is invited automatically and gets access on their next Google sign-in.
-            </p>
-            <button id="prov-submit" onclick="provisionCompany()" class="wvvy-btn-primary">Create Company</button>
-          </div>
-        </div>
-      </div>
-
-      <!-- Existing companies -->
-      <div class="wvvy-card overflow-hidden">
-        <div class="px-6 py-4" style="border-bottom:1px solid var(--border-subtle)">
-          <h2 class="wvvy-section-label" style="font-size:0.75rem;font-weight:700">All Companies</h2>
-        </div>
-        <div class="px-6 py-2">
-          {% for ws in all_workspaces %}
-          <div class="flex items-center justify-between py-3"
-               {% if not forloop.last %}style="border-bottom:1px solid var(--border-subtle)"{% endif %}>
-            <div>
-              <div class="text-sm font-semibold" style="color:var(--text-primary)">
-                {{ ws.name }}{% if ws.pk == workspace.pk %}<span class="ml-2 text-xs text-cyan-400">active</span>{% endif %}
-              </div>
-              <div class="text-xs" style="color:var(--text-tertiary)">{{ ws.owner.email }}</div>
-            </div>
-            <form method="post" action="/workspaces/switch/">
-              {% csrf_token %}
-              <input type="hidden" name="workspace_id" value="{{ ws.pk }}">
-              <button type="submit" class="text-xs font-semibold hover:opacity-80 transition"
-                      style="color:var(--cyan)">Switch to</button>
-            </form>
-          </div>
-          {% endfor %}
-        </div>
       </div>
     </div>
     {% endif %}
@@ -921,6 +675,7 @@
       payload[el.dataset.field] = parseInt(el.value, 10) || 0;
     });
     document.querySelectorAll('[data-str-field]').forEach(el => {
+      if (!el.offsetParent) return; // skip fields in hidden sections
       const val = el.value.trim();
       // Skip blank sensitive fields — a blank value should not overwrite a
       // previously saved entry (e.g. API keys, calendar URL).
@@ -934,39 +689,6 @@
       document.querySelectorAll('.industry-chip.bg-white')
     ).map(b => b.dataset.industry);
     return payload;
-  }
-
-  function provisionCompany() {
-    const btn  = document.getElementById('prov-submit');
-    const name = document.getElementById('prov-name').value.trim();
-    const owner = document.getElementById('prov-owner').value.trim();
-    if (!name)  { showToast('Company name is required', true); return; }
-    if (!owner) { showToast('Owner email is required', true); return; }
-
-    btn.disabled = true;
-    btn.textContent = 'Creating…';
-    fetch('/api/workspaces/provision/', {
-      method:  'POST',
-      headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrf() },
-      body:    JSON.stringify({
-        name:               name,
-        owner_email:        owner,
-        admin_emails:       document.getElementById('prov-admins').value,
-        member_emails:      document.getElementById('prov-members').value,
-        copy_settings_from: document.getElementById('prov-copy-from').value,
-      }),
-    })
-      .then(r => r.json().then(d => ({ ok: r.ok, d })))
-      .then(({ ok, d }) => {
-        if (!ok) throw new Error(d.error || 'Could not create the company');
-        showToast(`${d.name} created`);
-        setTimeout(() => location.reload(), 900);
-      })
-      .catch(e => {
-        showToast(e.message, true);
-        btn.disabled = false;
-        btn.textContent = 'Create Company';
-      });
   }
 
   function uploadLogo(input) {
@@ -989,21 +711,32 @@
       .catch(() => showToast('Upload failed', true));
   }
 
-  function inviteMember() {
-    const email = document.getElementById('invite-email').value.trim();
-    const role  = document.getElementById('invite-role').value;
-    if (!email) return;
-    fetch('/api/workspace/invite/', {
+  function sendInvite(email, role) {
+    return fetch('/api/workspace/invite/', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrf() },
       body: JSON.stringify({ email, role }),
     }).then(r => r.json()).then(d => {
-      if (d.ok) {
-        document.getElementById('invite-email').value = '';
-        if (d.email_warning) showToast(d.email_warning, true);
-        else showToast('Invitation sent to ' + email);
-      } else showToast(d.error || 'Failed', true);
+      // email_warning means the invite was recorded but the mail did not go out, so it
+      // is shown as an error even though the request succeeded.
+      if (!d.ok) showToast(d.error || 'Failed', true);
+      else if (d.email_warning) showToast(d.email_warning, true);
+      else showToast((d.resent ? 'Invitation re-sent to ' : 'Invitation sent to ') + email);
+      return d;
+    }).catch(() => { showToast('Failed', true); return { ok: false }; });
+  }
+
+  function inviteMember() {
+    const email = document.getElementById('invite-email').value.trim();
+    const role  = document.getElementById('invite-role').value;
+    if (!email) return;
+    sendInvite(email, role).then(d => {
+      if (d.ok && !d.email_warning) document.getElementById('invite-email').value = '';
     });
+  }
+
+  function resendInvite(email, role) {
+    sendInvite(email, role);
   }
 
   function removeMember(userId) {
@@ -1024,53 +757,6 @@
       method: 'POST', headers: { 'X-CSRFToken': getCsrf() },
     }).then(() => { window.location.href = '/workspaces/'; });
   }
-
-  // ── Auto-send toggle with confirmation modal ──────────────────────────────────
-  function handleAutoSendToggle(checkbox) {
-    if (checkbox.checked) {
-      // Revert immediately — only commit after confirmation
-      checkbox.checked = false;
-      document.getElementById('auto-send-modal').classList.remove('hidden');
-    } else {
-      // Turning off — no confirmation needed
-      _applyAutoSend(false);
-    }
-  }
-
-  function cancelAutoSend() {
-    document.getElementById('auto-send-modal').classList.add('hidden');
-  }
-
-  function confirmAutoSend() {
-    document.getElementById('auto-send-modal').classList.add('hidden');
-    document.getElementById('outreach-enabled').checked = true;
-    _applyAutoSend(true);
-  }
-
-  function _applyAutoSend(enabled) {
-    const hiddenVal = document.getElementById('outreach-enabled-val');
-    const badge     = document.getElementById('auto-send-badge');
-    const label     = document.getElementById('auto-send-label');
-    const card      = document.getElementById('auto-send-card');
-
-    hiddenVal.value = enabled ? '1' : '';
-
-    badge.textContent = enabled ? 'ACTIVE' : 'OFF';
-    badge.style.background = enabled ? 'rgba(245,158,11,.15)' : 'var(--bg-card)';
-    badge.style.color      = enabled ? 'var(--amber)'         : 'var(--text-tertiary)';
-    badge.style.border     = enabled ? '1px solid rgba(245,158,11,.4)' : '1px solid var(--border-subtle)';
-
-    label.textContent = enabled ? 'On' : 'Off';
-    label.style.color = enabled ? 'var(--amber)' : 'var(--text-tertiary)';
-
-    card.style.borderColor = enabled ? 'rgba(245,158,11,.5)' : 'var(--border-default)';
-
-    saveSettings();
-  }
-
-  document.addEventListener('keydown', e => {
-    if (e.key === 'Escape') cancelAutoSend();
-  });
 
   function saveSettings() {
     fetch('/api/settings/', {
@@ -1112,213 +798,6 @@
       status.style.display = '';
     });
   }
-
-  // ── Email Templates ──────────────────────────────────────────────────────────
-
-  let tmplActiveField = null;
-
-  function insertTmplVar(v) {
-    const el = tmplActiveField || document.getElementById('tmpl-body');
-    if (!el) return;
-    const start = el.selectionStart ?? el.value.length;
-    const end   = el.selectionEnd   ?? el.value.length;
-    el.value = el.value.slice(0, start) + v + el.value.slice(end);
-    el.setSelectionRange(start + v.length, start + v.length);
-    el.focus();
-  }
-
-  // Template metadata (id, name, is_default) for quick reference
-  const _templatesMeta = {{ email_templates_json|safe }};
-
-  function openTemplateEditor(id) {
-    const editor = document.getElementById('tmpl-editor');
-    document.getElementById('tmpl-id').value      = id || '';
-    document.getElementById('tmpl-is-default').checked = false;
-
-    if (id) {
-      document.getElementById('tmpl-editor-title').textContent = 'Edit Template';
-      // Fetch full template data including attachments
-      fetch('/api/email-templates/')
-        .then(r => r.json())
-        .then(data => {
-          const t = data.templates.find(x => x.id === id);
-          if (!t) return;
-          document.getElementById('tmpl-name').value    = t.name;
-          document.getElementById('tmpl-subject').value = t.subject;
-          document.getElementById('tmpl-body').value    = t.body;
-          document.getElementById('tmpl-is-default').checked = t.is_default;
-          _renderTemplateAttachments(t.attachments || []);
-        });
-    } else {
-      document.getElementById('tmpl-editor-title').textContent = 'New Template';
-      document.getElementById('tmpl-name').value    = '';
-      document.getElementById('tmpl-subject').value = '';
-      document.getElementById('tmpl-body').value    = '';
-      document.getElementById('tmpl-att-section').classList.add('hidden');
-    }
-
-    editor.classList.remove('hidden');
-    editor.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }
-
-  function closeTemplateEditor() {
-    document.getElementById('tmpl-editor').classList.add('hidden');
-  }
-
-  function saveTemplate() {
-    const id      = document.getElementById('tmpl-id').value;
-    const payload = {
-      id:         id ? parseInt(id) : null,
-      name:       document.getElementById('tmpl-name').value.trim() || 'Untitled',
-      subject:    document.getElementById('tmpl-subject').value.trim(),
-      body:       document.getElementById('tmpl-body').value,
-      is_default: document.getElementById('tmpl-is-default').checked,
-    };
-
-    fetch('/api/email-templates/save/', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrf() },
-      body: JSON.stringify(payload),
-    }).then(r => r.json()).then(d => {
-      if (!d.ok) { showToast(d.error || 'Save failed', true); return; }
-      showToast(`Template "${d.name}" saved`);
-      closeTemplateEditor();
-      location.reload();
-    });
-  }
-
-  function deleteTemplate(id) {
-    if (!confirm('Delete this template?')) return;
-    fetch(`/api/email-templates/${id}/delete/`, {
-      method: 'POST', headers: { 'X-CSRFToken': getCsrf() },
-    }).then(() => {
-      document.getElementById('tmpl-row-' + id)?.remove();
-      showToast('Template deleted');
-      if (!document.querySelector('[id^="tmpl-row-"]')) {
-        const list = document.getElementById('tmpl-list');
-        if (list && !list.querySelector('#tmpl-empty')) {
-          list.innerHTML = '<div id="tmpl-empty" class="px-6 py-8 text-center text-sm" style="color:var(--text-tertiary)">No templates yet.</div>';
-        }
-      }
-    });
-  }
-
-  function setDefaultTemplate(id) {
-    fetch(`/api/email-templates/${id}/set-default/`, {
-      method: 'POST', headers: { 'X-CSRFToken': getCsrf() },
-    }).then(() => { showToast('Default template set'); location.reload(); });
-  }
-
-  // ── Backup Outreach ──────────────────────────────────────────────────────────
-
-  let _backupPoller = null;
-
-  function _startBackupPolling(jobId) {
-    if (_backupPoller) clearInterval(_backupPoller);
-    _pollBackupJob(jobId);
-    _backupPoller = setInterval(() => _pollBackupJob(jobId), 2000);
-  }
-
-  async function _pollBackupJob(jobId) {
-    try {
-      const r = await fetch(`/api/tasks/${jobId}/status/`);
-      const d = await r.json();
-      _renderBackupProgress(d);
-      if (['succeeded', 'failed'].includes(d.status)) {
-        clearInterval(_backupPoller);
-        _backupPoller = null;
-      }
-    } catch (e) {}
-  }
-
-  function _renderBackupProgress(job) {
-    const btn      = document.getElementById('backup-outreach-btn');
-    const progress = document.getElementById('backup-outreach-progress');
-    const label    = document.getElementById('backup-progress-label');
-    const pctSpan  = document.getElementById('backup-progress-pct');
-    const bar      = document.getElementById('backup-progress-bar');
-    const result   = document.getElementById('backup-outreach-result');
-
-    if (job.status === 'succeeded') {
-      progress.classList.add('hidden');
-      result.classList.remove('hidden');
-      const sent    = job.emails_sent;
-      const skipped = job.emails_skipped;
-      result.style.color = sent > 0 ? 'var(--cyan)' : 'var(--text-tertiary)';
-      result.textContent = sent > 0
-        ? `Sent ${sent.toLocaleString()} email${sent !== 1 ? 's' : ''}${skipped ? ' · ' + skipped.toLocaleString() + ' skipped' : ''}.`
-        : 'No missed contacts found in the last import.';
-      btn.disabled    = false;
-      btn.textContent = 'Run';
-      return;
-    }
-
-    if (job.status === 'failed') {
-      progress.classList.add('hidden');
-      result.classList.remove('hidden');
-      result.style.color = 'var(--rose)';
-      result.textContent = job.error_message || 'Job failed.';
-      btn.disabled    = false;
-      btn.textContent = 'Run';
-      return;
-    }
-
-    // pending / running
-    progress.classList.remove('hidden');
-    result.classList.add('hidden');
-    btn.disabled    = true;
-    btn.textContent = 'Running…';
-
-    const done  = job.emails_sent + job.emails_skipped;
-    const total = job.emails_total;
-    const pct   = total > 0 ? Math.round(done / total * 100) : 0;
-    label.textContent   = total > 0
-      ? `Emailing ${done.toLocaleString()} / ${total.toLocaleString()}`
-      : 'Starting…';
-    pctSpan.textContent = `${pct}%`;
-    bar.style.width     = `${pct}%`;
-  }
-
-  async function runBackupOutreach() {
-    const btn    = document.getElementById('backup-outreach-btn');
-    const result = document.getElementById('backup-outreach-result');
-    btn.disabled    = true;
-    btn.textContent = 'Starting…';
-    result.classList.add('hidden');
-
-    try {
-      const r = await fetch('/api/backup-outreach/', {
-        method: 'POST',
-        headers: { 'X-CSRFToken': getCsrf() },
-      });
-      const d = await r.json();
-      if (!d.ok && d.already_running) {
-        // Job was already running — attach to it
-        _startBackupPolling(d.job_id);
-        return;
-      }
-      if (!d.ok) {
-        result.classList.remove('hidden');
-        result.style.color  = 'var(--rose)';
-        result.textContent  = d.error || 'Failed to start.';
-        btn.disabled    = false;
-        btn.textContent = 'Run';
-        return;
-      }
-      _startBackupPolling(d.job_id);
-    } catch (e) {
-      result.classList.remove('hidden');
-      result.style.color  = 'var(--rose)';
-      result.textContent  = 'Request failed — check your connection.';
-      btn.disabled    = false;
-      btn.textContent = 'Run';
-    }
-  }
-
-  // Resume polling if a job was already running on page load
-  {% if active_backup_job %}
-  _startBackupPolling({{ active_backup_job.id }});
-  {% endif %}
 
   // ── Outreach Attachments ──────────────────────────────────────────────────────
 
@@ -1374,77 +853,6 @@
       const list = document.getElementById('outreach-att-list');
       if (list && !list.querySelector('[id^="outreach-att-"]:not(#outreach-att-empty)')) {
         list.innerHTML = '<div id="outreach-att-empty" class="px-6 py-6 text-sm text-center" style="color:var(--text-tertiary)">No attachments yet.</div>';
-      }
-    });
-  }
-
-  // ── Template Attachments ──────────────────────────────────────────────────────
-
-  function _renderTemplateAttachments(attachments) {
-    const section = document.getElementById('tmpl-att-section');
-    const list    = document.getElementById('tmpl-att-list');
-    section.classList.remove('hidden');
-    if (!attachments || !attachments.length) {
-      list.innerHTML = '<div id="tmpl-att-empty" class="px-4 py-3 text-xs" style="color:var(--text-tertiary)">No attachments yet.</div>';
-      return;
-    }
-    list.innerHTML = attachments.map(a =>
-      `<div id="tmpl-file-att-${a.id}" class="px-4 py-2.5 flex items-center gap-3">
-        <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="color:var(--text-tertiary)">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13"/>
-        </svg>
-        <span class="flex-1 text-sm truncate" style="color:var(--text-secondary)">${a.filename}</span>
-        <span class="text-xs flex-shrink-0" style="color:var(--text-tertiary)">${_fmtBytes(a.file_size)}</span>
-        <button onclick="deleteTemplateAttachment(${a.id})"
-                class="text-xs flex-shrink-0 font-medium" style="color:var(--rose)">Remove</button>
-      </div>`
-    ).join('');
-  }
-
-  async function uploadTemplateAttachments(input) {
-    const tmplId = document.getElementById('tmpl-id').value;
-    if (!tmplId) { showToast('Save the template first before adding attachments', true); input.value = ''; return; }
-    const status = document.getElementById('tmpl-att-upload-status');
-    const files  = Array.from(input.files);
-    if (!files.length) return;
-    status.textContent = `Uploading ${files.length} file(s)…`;
-    status.classList.remove('hidden');
-    let ok = 0;
-    for (const file of files) {
-      const fd = new FormData();
-      fd.append('file', file);
-      fd.append('csrfmiddlewaretoken', getCsrf());
-      const r = await fetch(`/api/email-templates/${tmplId}/attachments/upload/`, { method: 'POST', body: fd });
-      const d = await r.json();
-      if (!d.ok) { showToast(d.error || 'Upload failed', true); continue; }
-      document.getElementById('tmpl-att-empty')?.remove();
-      document.getElementById('tmpl-att-list').insertAdjacentHTML(
-        'beforeend',
-        `<div id="tmpl-file-att-${d.id}" class="px-4 py-2.5 flex items-center gap-3">
-          <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="color:var(--text-tertiary)">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13"/>
-          </svg>
-          <span class="flex-1 text-sm truncate" style="color:var(--text-secondary)">${d.filename}</span>
-          <span class="text-xs flex-shrink-0" style="color:var(--text-tertiary)">${_fmtBytes(d.file_size)}</span>
-          <button onclick="deleteTemplateAttachment(${d.id})"
-                  class="text-xs flex-shrink-0 font-medium" style="color:var(--rose)">Remove</button>
-        </div>`);
-      ok++;
-    }
-    status.textContent = ok ? `${ok} file(s) uploaded` : '';
-    setTimeout(() => status.classList.add('hidden'), 3000);
-    input.value = '';
-  }
-
-  function deleteTemplateAttachment(pk) {
-    fetch(`/api/email-template-attachments/${pk}/delete/`, {
-      method: 'POST', headers: { 'X-CSRFToken': getCsrf() },
-    }).then(r => r.json()).then(d => {
-      if (!d.ok) { showToast('Delete failed', true); return; }
-      document.getElementById(`tmpl-file-att-${pk}`)?.remove();
-      const list = document.getElementById('tmpl-att-list');
-      if (list && !list.querySelector('[id^="tmpl-file-att-"]')) {
-        list.innerHTML = '<div id="tmpl-att-empty" class="px-4 py-3 text-xs" style="color:var(--text-tertiary)">No attachments yet.</div>';
       }
     });
   }

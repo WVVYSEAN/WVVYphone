@@ -1,0 +1,380 @@
+{% extends 'crm/base.html' %}
+
+{% block title %}Import Contacts | WVVYReach{% endblock %}
+
+{% block content %}
+<main class="max-w-7xl mx-auto px-6 py-8 space-y-6">
+  <header class="cole-page-heading"><div><h1>Find leads</h1><p>Bring your next conversations into one place.</p></div></header>
+  <nav class="cole-tabs" aria-label="How to add people"><a href="/leads/search/">Search for people</a><a href="/leads/import/" aria-current="page">Upload a list</a><a href="/leads/schedule/">Schedule Search</a></nav>
+  {% csrf_token %}
+
+  {% if zb_warning %}
+  <div class="rounded-xl px-5 py-4 flex items-start gap-3 bg-amber-950 border border-amber-800">
+    <svg class="w-5 h-5 shrink-0 mt-0.5 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/>
+    </svg>
+    <p class="text-sm text-amber-300">{{ zb_warning }}</p>
+  </div>
+  {% endif %}
+
+  <div class="bg-zinc-900 rounded-xl border border-zinc-800 overflow-hidden">
+    <div class="px-6 py-4 border-b border-zinc-800 flex items-start justify-between gap-4">
+      <div>
+        <h2 class="text-sm font-bold text-zinc-300 uppercase tracking-wide">Upload a list</h2>
+        <p class="text-xs text-zinc-500 mt-1">
+          Upload a list, match its columns to CRM fields, choose a campaign, and queue the contacts for sending.
+        </p>
+      </div>
+      <button type="button" id="ml-reset" onclick="mlReset()"
+              class="hidden shrink-0 text-xs font-semibold px-3 py-1.5 rounded-lg border border-zinc-700 text-zinc-400 hover:border-zinc-500 hover:text-white transition">
+        Start over
+      </button>
+    </div>
+
+    <fieldset {% if zb_warning %}disabled{% endif %} id="ml-upload-fieldset"><div id="ml-drop-step" class="px-6 py-6">
+      <div id="ml-drop"
+           class="border-2 border-dashed border-zinc-700 rounded-xl px-6 py-10 text-center transition">
+        <p class="text-sm text-zinc-300 font-semibold">Drop a CSV or Excel file here</p>
+        <p class="text-xs text-zinc-500 mt-1 mb-4">.csv or .xlsx, up to 12 MB</p>
+        <input type="file" id="ml-file" accept=".csv,.tsv,.txt,.xlsx,.xlsm" class="hidden"
+               onchange="mlUpload(this.files[0])">
+        <button type="button" onclick="document.getElementById('ml-file').click()"
+                class="bg-white hover:bg-zinc-100 text-black text-sm font-semibold px-5 py-2 rounded-lg transition">
+          Choose a file
+        </button>
+      </div>
+      <p id="ml-upload-msg" class="hidden text-xs mt-3"></p>
+    </div>
+
+    </fieldset><div id="ml-map-step" class="hidden">
+      <div class="px-6 pt-5 pb-3 flex items-center justify-between gap-4 flex-wrap">
+        <p class="text-sm text-zinc-300">
+          <span id="ml-filename" class="font-semibold"></span>
+          <span id="ml-rowcount" class="text-zinc-500"></span>
+        </p>
+        <label class="flex items-center gap-2 text-xs text-zinc-400 cursor-pointer">
+          <input type="checkbox" id="ml-has-header" checked onchange="mlSetHeader(this.checked)"
+                 class="rounded border-zinc-600 bg-zinc-800">
+          The first row is column headings
+        </label>
+      </div>
+
+      <p class="px-6 pb-3 text-xs text-zinc-500">
+        Match each column to the field it contains. Anything left on “Ignore” is not imported.
+        Two columns may feed one field, so separate first and last name columns can become one contact name.
+      </p>
+
+      <div class="overflow-x-auto border-y border-zinc-800">
+        <table class="text-sm whitespace-nowrap w-full">
+          <thead><tr id="ml-map-row" class="border-b border-zinc-800"></tr></thead>
+          <tbody id="ml-sample-rows"></tbody>
+        </table>
+      </div>
+
+      <div class="px-6 py-5 grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div class="space-y-4">
+          <div>
+            <label class="block text-xs font-semibold text-zinc-500 mb-1.5">Import name</label>
+            <input id="ml-import-name" type="text" maxlength="200" placeholder="September PE List"
+                   class="w-full text-sm border border-zinc-700 rounded-lg px-3 py-2 bg-zinc-800 text-white placeholder-zinc-500 outline-none focus:ring-2 focus:ring-zinc-600">
+            <p class="text-xs text-zinc-500 mt-1.5">Added to every imported contact so the list is easy to find later.</p>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-zinc-500 mb-1.5">Campaign</label>
+            <select id="ml-campaign"
+                    class="w-full text-sm border border-zinc-700 rounded-lg px-3 py-2 bg-zinc-800 text-white outline-none focus:ring-2 focus:ring-zinc-600">
+              <option value="">None</option>
+              {% for c in campaigns %}
+              <option value="{{ c.id }}">{{ c.name }}</option>
+              {% endfor %}
+            </select>
+            <p class="text-xs text-zinc-500 mt-1.5">Optional. Assigns this list to a specific campaign.</p>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-zinc-500 mb-1.5">List</label>
+            <select id="ml-list"
+                    class="w-full text-sm border border-zinc-700 rounded-lg px-3 py-2 bg-zinc-800 text-white outline-none focus:ring-2 focus:ring-zinc-600">
+              <option value="">None</option>
+              {% for list in contact_lists %}
+              <option value="{{ list.id }}">{{ list.name }}</option>
+              {% endfor %}
+            </select>
+            <p class="text-xs text-zinc-500 mt-1.5">Optional. Adds imported and matching existing contacts to this list.</p>
+          </div>
+        </div>
+
+        <div>
+          <span class="block text-xs font-semibold text-zinc-500 mb-1.5">Queue position</span>
+          <div class="space-y-2">
+            <label class="flex gap-2.5 items-start p-3 rounded-lg border border-zinc-700 cursor-pointer hover:border-zinc-500 transition has-[:checked]:border-white has-[:checked]:bg-zinc-800">
+              <input type="radio" name="ml-queue" value="join" checked class="mt-0.5">
+              <span>
+                <span class="block text-sm text-zinc-200 font-semibold">End of line</span>
+                <span class="block text-xs text-zinc-500 mt-0.5">
+                  They wait in the hopper behind the contacts already there. Nothing is sent until you press Start Sequence.
+                </span>
+              </span>
+            </label>
+            <label class="flex gap-2.5 items-start p-3 rounded-lg border border-zinc-700 cursor-pointer hover:border-zinc-500 transition has-[:checked]:border-white has-[:checked]:bg-zinc-800">
+              <input type="radio" name="ml-queue" value="skip" class="mt-0.5">
+              <span>
+                <span class="block text-sm text-zinc-200 font-semibold">Next in line</span>
+                <span class="block text-xs text-zinc-500 mt-0.5">
+                  They go out in the next send, ahead of everything already waiting, and remain
+                  {% if daily_cap %}capped at {{ daily_cap }} a day{% else %}capped{% endif %}
+                  by the warming ramp.
+                </span>
+              </span>
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <div class="px-6 pb-6 flex items-center gap-3 flex-wrap">
+        <button type="button" id="ml-import-btn" onclick="mlStart()"
+                class="bg-white hover:bg-zinc-100 text-black text-sm font-semibold px-5 py-2 rounded-lg transition">
+          Import Contacts
+        </button>
+        <p class="text-xs text-zinc-500">
+          Every address is checked with ZeroBounce first. A contact is created only after the address passes.
+          Duplicates and undeliverable addresses are skipped.
+        </p>
+      </div>
+      <p id="ml-start-msg" class="hidden px-6 pb-5 text-xs text-red-400"></p>
+    </div>
+
+    <div id="ml-run-step" class="hidden px-6 py-6"></div>
+  </div>
+</main>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+  const ML_FIELDS = [
+    {% for key, label in manual_fields %}{ key: '{{ key }}', label: '{{ label }}' },
+    {% endfor %}
+  ];
+  const ML_LAST = JSON.parse('{{ last_manual_json|escapejs }}');
+
+  let _mlId = null;
+  let _mlMapping = {};
+  let _mlTimer = null;
+
+  function _mlShow(step) {
+    ['drop', 'map', 'run'].forEach(name => {
+      document.getElementById(`ml-${name}-step`).classList.toggle('hidden', name !== step);
+    });
+    document.getElementById('ml-reset').classList.toggle('hidden', step === 'drop');
+  }
+
+  function _mlMsg(id, text, isError) {
+    const el = document.getElementById(id);
+    el.textContent = text || '';
+    el.className = `text-xs mt-3 ${isError ? 'text-red-400' : 'text-zinc-400'}`
+                 + (text ? '' : ' hidden');
+  }
+
+  function mlReset() {
+    if (_mlTimer) { clearInterval(_mlTimer); _mlTimer = null; }
+    _mlId = null;
+    _mlMapping = {};
+    document.getElementById('ml-file').value = '';
+    _mlMsg('ml-upload-msg', '');
+    _mlShow('drop');
+  }
+
+  (function initDrop() {
+    const zone = document.getElementById('ml-drop');
+    const lit = on => zone.classList.toggle('border-white', on);
+    ['dragenter', 'dragover'].forEach(evt =>
+      zone.addEventListener(evt, event => { event.preventDefault(); lit(true); }));
+    ['dragleave', 'drop'].forEach(evt =>
+      zone.addEventListener(evt, event => { event.preventDefault(); lit(false); }));
+    zone.addEventListener('drop', event => {
+      const file = event.dataTransfer.files && event.dataTransfer.files[0];
+      if (file) mlUpload(file);
+    });
+  })();
+
+  async function mlUpload(file) {
+    if (!file) return;
+    _mlMsg('ml-upload-msg', `Reading ${file.name}…`);
+    const body = new FormData();
+    body.append('file', file);
+    try {
+      const resp = await fetch('/api/manual-import/upload/', {
+        method: 'POST', headers: { 'X-CSRFToken': getCsrf() }, body,
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        _mlMsg('ml-upload-msg', data.error || 'Could not read that file.', true);
+        return;
+      }
+      _mlMsg('ml-upload-msg', '');
+      _mlId = data.id;
+      _mlMapping = data.mapping || {};
+      _mlRenderPreview(data);
+      _mlShow('map');
+    } catch (error) {
+      _mlMsg('ml-upload-msg', 'Could not read that file.', true);
+    }
+  }
+
+  async function mlSetHeader(hasHeader) {
+    if (!_mlId) return;
+    try {
+      const resp = await fetch(`/api/manual-import/${_mlId}/preview/`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrf() },
+        body: JSON.stringify({ has_header: hasHeader, mapping: _mlMapping }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        showToast(data.error || 'Could not re-read that file', true);
+        return;
+      }
+      _mlMapping = data.mapping || {};
+      _mlRenderPreview(data);
+    } catch (error) {
+      showToast('Could not re-read that file', true);
+    }
+  }
+
+  function _mlRenderPreview(data) {
+    if (data.filename) document.getElementById('ml-filename').textContent = data.filename;
+    document.getElementById('ml-rowcount').textContent =
+      ` · ${data.rows_total.toLocaleString()} row${data.rows_total === 1 ? '' : 's'}`;
+
+    document.getElementById('ml-map-row').innerHTML = data.columns.map((column, index) => `
+      <th class="px-4 py-3 align-top text-left">
+        <select onchange="mlSetField(${index}, this.value)"
+                class="w-full text-xs border border-zinc-700 rounded-lg px-2 py-1.5 bg-zinc-800 text-white outline-none focus:ring-2 focus:ring-zinc-600">
+          <option value="">Ignore</option>
+          ${ML_FIELDS.map(field => `<option value="${field.key}"${_mlMapping[String(index)] === field.key ? ' selected' : ''}>${field.label}</option>`).join('')}
+        </select>
+        <span class="block mt-1.5 text-[11px] font-normal text-zinc-500 truncate max-w-52"
+              title="${escHtml(column)}">${escHtml(column)}</span>
+      </th>`).join('');
+
+    document.getElementById('ml-sample-rows').innerHTML = data.sample.length
+      ? data.sample.map(row => `
+          <tr class="border-b border-zinc-800/60">
+            ${data.columns.map((_, index) => `
+              <td class="px-4 py-2 text-xs text-zinc-400 truncate max-w-52"
+                  title="${escHtml(row[index] || '')}">${escHtml(row[index] || '')}</td>`).join('')}
+          </tr>`).join('')
+      : '<tr><td class="px-4 py-4 text-xs text-zinc-500">No rows under the headings.</td></tr>';
+  }
+
+  function mlSetField(index, field) {
+    if (field) _mlMapping[String(index)] = field;
+    else delete _mlMapping[String(index)];
+  }
+
+  async function mlStart() {
+    if (!_mlId) return;
+    const btn = document.getElementById('ml-import-btn');
+    const err = document.getElementById('ml-start-msg');
+    err.classList.add('hidden');
+    btn.disabled = true;
+    btn.textContent = 'Starting…';
+
+    const payload = {
+      mapping: _mlMapping,
+      import_name: document.getElementById('ml-import-name').value.trim(),
+      queue_mode: document.querySelector('input[name="ml-queue"]:checked').value,
+      campaign_id: document.getElementById('ml-campaign').value || null,
+      list_id: document.getElementById('ml-list').value || null,
+    };
+    try {
+      const resp = await fetch(`/api/manual-import/${_mlId}/start/`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrf() },
+        body: JSON.stringify(payload),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        err.textContent = data.error || 'Could not start the import.';
+        err.classList.remove('hidden');
+        return;
+      }
+      _mlShow('run');
+      _mlRenderRun(data);
+      _mlPoll(data.id);
+    } catch (error) {
+      err.textContent = 'Could not start the import.';
+      err.classList.remove('hidden');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Import Contacts';
+    }
+  }
+
+  function _mlPoll(id) {
+    if (_mlTimer) clearInterval(_mlTimer);
+    _mlTimer = setInterval(async () => {
+      try {
+        const resp = await fetch(`/api/manual-import/${id}/status/`);
+        const data = await resp.json();
+        _mlRenderRun(data);
+        if (data.status === 'done' || data.status === 'failed') {
+          clearInterval(_mlTimer);
+          _mlTimer = null;
+        }
+      } catch (error) {
+        clearInterval(_mlTimer);
+        _mlTimer = null;
+      }
+    }, 2000);
+  }
+
+  function _mlRenderRun(job) {
+    const el = document.getElementById('ml-run-step');
+    if (job.status === 'failed') {
+      el.innerHTML = `
+        <div class="rounded-lg border border-red-900 bg-red-950/60 px-4 py-3">
+          <p class="text-sm font-semibold text-red-300">Import stopped</p>
+          <p class="text-xs text-red-200/80 mt-1">${escHtml(job.error || 'Something went wrong.')}</p>
+        </div>`;
+      return;
+    }
+
+    const done = job.status === 'done';
+    const pct = job.rows_total > 0
+      ? Math.min(100, Math.round(job.rows_seen / job.rows_total * 100)) : 0;
+    const skipped = [
+      [job.skipped_dupe, 'already in the CRM'],
+      [job.skipped_email, 'undeliverable'],
+      [job.skipped_no_name, 'no name'],
+    ].filter(([count]) => count > 0)
+      .map(([count, label]) => `${count.toLocaleString()} ${label}`)
+      .join(' · ');
+
+    el.innerHTML = `
+      <p class="text-sm font-semibold text-zinc-200">
+        ${done ? 'Imported' : 'Importing'} ${escHtml(job.filename || 'file')}
+      </p>
+      <div class="h-1.5 rounded-full bg-zinc-800 overflow-hidden my-3">
+        <div class="h-full rounded-full ${done ? 'bg-emerald-500' : 'bg-blue-500'} transition-all duration-500"
+             style="width:${done ? 100 : pct}%"></div>
+      </div>
+      <p class="text-sm text-zinc-300">
+        <span class="font-semibold text-white">${job.imported.toLocaleString()}</span>
+        contact${job.imported === 1 ? '' : 's'} into the hopper${
+          done ? '' : ` · ${job.rows_seen.toLocaleString()} of ${job.rows_total.toLocaleString()} rows read`}
+      </p>
+      ${skipped ? `<p class="text-xs text-zinc-500 mt-1">Skipped: ${skipped}</p>` : ''}
+      ${done ? `<p class="text-xs text-zinc-500 mt-2">${
+        job.queue_mode === 'skip'
+          ? 'Queued ahead of the contacts already waiting. They go out in the next send.'
+          : 'Waiting in the hopper. Press Start Sequence on the dashboard to send.'
+      }</p>` : ''}`;
+  }
+
+  if (ML_LAST) {
+    _mlShow('run');
+    _mlRenderRun(ML_LAST);
+    if (ML_LAST.status === 'importing') _mlPoll(ML_LAST.id);
+  }
+</script>
+{% endblock %}

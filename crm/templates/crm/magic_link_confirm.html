@@ -1,0 +1,63 @@
+{% extends 'crm/auth_base.html' %}
+
+{% comment %}
+Where a sign-in link lands. The button, not the link, is what signs someone in.
+
+That extra click exists because mail security scanners open links before their
+recipient does — Microsoft 365 Safe Links, which this client's domain runs behind,
+is one of them. If the token were spent by the GET, the scanner would use it up and
+the person clicking would be told their link had already been used.
+{% endcomment %}
+
+{% block title %}{% if expired %}Link expired{% else %}Sign in{% endif %}{% endblock %}
+{% block subtitle %}{% if expired %}That link is no longer valid{% else %}One more tap{% endif %}{% endblock %}
+
+{% block card %}
+
+  {% if expired %}
+
+    <div class="icon-badge" style="background:var(--rose-ghost);border-color:var(--rose-border);" aria-hidden="true">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fb7185"
+           stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="9"/>
+        <path d="M12 7.5v5"/>
+        <path d="M12 16.2h.01"/>
+      </svg>
+    </div>
+
+    <p class="body-copy">
+      Sign-in links expire quickly and work only once. This one has already been
+      used or has run out of time.
+    </p>
+
+    <a href="/auth/login/" class="primary-btn"
+       style="display:block;text-decoration:none;text-align:center;">
+      Get a new link
+    </a>
+
+  {% else %}
+
+    <div class="icon-badge" aria-hidden="true">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#00e8c8"
+           stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="4" y="10.5" width="16" height="10" rx="2.5"/>
+        <path d="M8 10.5V7a4 4 0 0 1 8 0v3.5"/>
+      </svg>
+    </div>
+
+    <p class="body-copy">
+      Signing in as <span class="mono-email">{{ email }}</span>.
+    </p>
+
+    <form method="post" action="/auth/link/{{ token }}/">
+      {% csrf_token %}
+      <button type="submit" class="primary-btn">Sign in</button>
+    </form>
+
+    <p class="login-footer">
+      Not you? Close this page — an unused link expires on its own.
+    </p>
+
+  {% endif %}
+
+{% endblock %}

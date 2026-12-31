@@ -1,0 +1,11 @@
+.cole-chip.cole-deal-status{font-weight:600;white-space:normal}
+.cole-chip.cole-deal-status.completed{background:#e4ff3a;color:#141414}
+.cole-chip.cole-deal-status.announced{background:#eee9ff;color:#4831a8}
+.cole-chip.cole-deal-status.possible{background:#fff0cd;color:#704400}
+.cole-chip.cole-deal-status.stake{background:#e6efff;color:#174a9b}
+.cole-chip.cole-deal-status.cancelled{background:#f0ece9;color:#574b45}
+.cole-deal-evidence{border-left:3px solid #d8cdc6;padding:10px 16px;margin:14px 0;color:#514844;overflow-wrap:anywhere}
+.cole-deal-card{border:1px solid #e2d9d4;border-radius:20px;padding:24px;margin:16px 0;background:white}
+.cole-activity-tabs{display:flex;flex-wrap:wrap;gap:10px;margin:20px 0}
+.cole-activity-tabs a[aria-current]{background:#141414;color:white;border-color:#141414}
+.cole-deal-facts{display:flex;flex-wrap:wrap;gap:12px 24px;margin:16px 0;color:#574b45}

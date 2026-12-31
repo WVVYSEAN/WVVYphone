@@ -1,0 +1,26 @@
+{% extends 'crm/newsletters/base.html' %}
+{% block newsletter_content %}
+<h1>Newsletters</h1>
+<p class="nl-muted">Build an audience that wants to hear from {{ active_workspace.name }}.</p>
+{% if error %}<div class="nl-error" role="alert">{{ error }}</div>{% endif %}
+<div class="nl-grid">
+  <section>
+    {% for audience in audiences %}
+    <a class="wvvy-card nl-card" style="display:block;text-decoration:none;color:inherit" href="{% url 'newsletter_list' audience.pk %}">
+      <div class="nl-row"><h2>{{ audience.name }}</h2><span class="nl-muted">{% if audience.active %}Active{% else %}Paused{% endif %}</span></div>
+      <p>{{ audience.subscriber_count }} subscriber{{ audience.subscriber_count|pluralize }}</p>
+      <p class="nl-muted">Manage subscribers, connect your form, and send updates →</p>
+    </a>
+    {% empty %}
+    <div class="wvvy-card nl-card"><h2>Your audience starts here</h2><p class="nl-muted">Create a list, connect your signup form, and publish your first newsletter.</p></div>
+    {% endfor %}
+  </section>
+  {% if is_workspace_admin %}
+  <section class="wvvy-card nl-card" style="align-self:start">
+    <h2>Create a newsletter list</h2>
+    <p class="nl-muted">Each list gets its own signup connection and unsubscribe link.</p>
+    <form method="post">{% csrf_token %}{{ form.as_p }}<button class="wvvy-btn-primary" type="submit">Create list</button></form>
+  </section>
+  {% endif %}
+</div>
+{% endblock %}

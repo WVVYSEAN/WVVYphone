@@ -1,0 +1,49 @@
+{% extends 'crm/base.html' %}
+{% load static humanize %}
+{% block title %}Today &middot; WVVYReach{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'crm/campaign-dashboard.css' %}"><script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js" defer></script>{% endblock %}
+{% block content %}
+<main class="cole-page">
+  <header class="cole-page-heading"><div><h1>Hello, {{ request.user.first_name|default:'there' }}.</h1><p>Here's what needs you today.</p></div>  <form class="overview-toolbar" method="get" id="campaign-filters">
+    <div class="campaign-picker"><label for="campaign-select">Viewing campaign</label>
+      <select id="campaign-select" name="campaign">
+        <option value="all" {% if not selected_campaign %}selected{% endif %}>All campaigns</option>
+        {% for campaign in campaigns %}<option value="{{ campaign.pk }}" {% if campaign.pk == selected_campaign.pk %}selected{% endif %}>{{ campaign.name }}{% if campaign.status != 'active' %} · {{ campaign.get_status_display }}{% endif %}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="overview-toolbar-end">
+      {% if selected_campaign %}<span class="campaign-status status-{{ selected_campaign.status }}">{{ selected_campaign.get_status_display }}</span>{% endif %}
+      <fieldset class="date-switch"><legend class="sr-only">Reporting period</legend>
+        {% for value, label in range_options %}<label><input type="radio" name="range" value="{{ value }}" {% if range_key == value %}checked{% endif %}><span>{{ label }}</span></label>{% endfor %}
+      </fieldset>
+      <button class="wvvy-btn-ghost filter-submit" type="submit">Apply</button>
+    </div>
+  </form>
+</header>
+  <div class="cole-grid">
+    <section class="cole-card cole-start"><span class="cole-start-label">Start here</span><h2>{% if pending_drafts_count %}{{ pending_drafts_count }} repl{{ pending_drafts_count|pluralize:'y,ies' }} {% if pending_drafts_count == 1 %}is{% else %}are{% endif %} waiting on you{% else %}You're all caught up{% endif %}</h2><p class="cole-muted">{% if pending_drafts_count %}Leads wrote back and AI drafted an answer to each one. Read them, fix anything that sounds off, then send.{% else %}No replies need review. Check your campaigns or find the next people to reach.{% endif %}</p><a class="cole-primary" href="{% if pending_drafts_count %}/drafts/{% else %}/campaigns/{% endif %}">{% if pending_drafts_count %}Review drafts{% else %}See campaigns{% endif %}<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 5l7 7-7 7"/></svg></a></section>
+    <section class="cole-card"><h2>Sending today</h2><p><strong class="cole-send-count">{{ stats.today|intcomma }}</strong> <span class="cole-muted">of {{ effective_cap|intcomma }}</span></p><progress style="width:100%;height:8px;accent-color:#141414;margin:16px 0" value="{{ stats.today }}" max="{{ effective_cap|default:1 }}" aria-label="Today's sending budget"></progress><p class="cole-muted">{% if warming.enabled %}Your domain is {% if warming.status == 'holding' %}holding at{% else %}warming up at{% endif %} step {{ warming.stage|add:1 }} of {{ warming.ladder|length }}.{% if warming.next_advance_on %} The next review is {{ warming.next_advance_on }} if sending stays healthy.{% endif %}{% else %}{{ budget_left|intcomma }} emails available today. Each campaign's limit also applies.{% endif %}</p><a href="/warming/" style="display:inline-block;margin-top:14px;text-decoration:underline">See the warm-up plan</a></section>
+  </div>
+  <div class="cole-stat-grid" aria-label="Campaign stats"><div><p>People in {% if selected_campaign %}{{ selected_campaign.name }}{% else %}all campaigns{% endif %}</p><strong>{{ stats.total_contacts|intcomma }}</strong></div><div><p>Emailed</p><strong>{{ stats.contacted|intcomma }}</strong></div><div><p>Replied</p><strong>{{ stats.replies|intcomma }}</strong></div><div><p>Emails left to send</p><strong>{{ stats.messages_left|intcomma }}</strong></div></div>
+  <div class="cole-grid">
+    <section class="cole-card"><div class="cole-row cole-between"><h2>Latest sends</h2><a href="/contacts/">See everyone</a></div>{% for send in recent_sends|slice:':6' %}<a href="/contact/{{ send.contact_id }}/" class="cole-activity"><span class="cole-avatar">{{ send.contact.name|first }}</span><div><strong>{{ send.contact.name }}</strong><p>{{ send.subject_line_used|default:send.variant.label }}</p></div><span class="cole-chip">{% if send.complained %}Spam complaint{% elif send.bounced %}Bounced{% elif send.clicked %}Clicked{% elif send.replied %}Replied{% elif send.opened %}Opened{% else %}Sent{% endif %}</span><time>{{ send.sent_at|date:'M j' }}</time></a>{% empty %}<p class="cole-muted">No sends in this period yet.</p>{% endfor %}</section>
+    <section class="cole-card"><div class="cole-row"><div class="cole-score" style="--score:{{ health.score|default_if_none:0 }}" role="img" aria-label="Health score {{ health.score|default_if_none:'unavailable' }} out of 100"><div>{{ health.score|default_if_none:'&mdash;' }}</div></div><div><h2 style="margin-bottom:8px">Inbox health</h2><p class="cole-muted">{{ health.status }}. {{ stats.bounces }} of {{ stats.total|intcomma }} emails bounced.</p></div></div><div style="margin-top:24px">{% for risk in risks %}<p class="cole-row cole-between" style="padding:10px 0;border-bottom:1px solid #eae2dd"><span>{{ risk.label }}</span><strong>{{ risk.rate|default_if_none:'&mdash;' }}{% if risk.rate != None %}%{% endif %}</strong></p>{% endfor %}</div><details style="margin-top:20px"><summary style="cursor:pointer">What do these mean?</summary><p class="cole-muted" style="margin-top:12px">Campaign health is an internal risk score based on bounces, spam complaints and unsubscribes, rather than a measurement of inbox placement. Small samples can change quickly. Audience and emails left reflect the current plan; performance reflects emails sent in the selected period.</p></details></section>
+  </div>
+  <section class="cole-card" style="margin:20px 0"><h2>Where everyone is</h2><div class="cole-pipeline-counts">{% for stage in pipeline %}{% if stage.key != 'hopper' and stage.key != 'parked' and stage.key != 'closed_lost' %}<a href="/contacts/?stage={{ stage.key }}">{{ stage.label }}<strong>{{ stage.count|intcomma }}</strong></a>{% endif %}{% endfor %}</div><div class="cole-row cole-meta" style="margin-top:16px;flex-wrap:wrap">{% for stage in pipeline %}{% if stage.key == 'hopper' or stage.key == 'parked' or stage.key == 'closed_lost' %}<a href="/contacts/?stage={{ stage.key }}">{% if stage.key == 'hopper' %}Queued{% else %}{{ stage.label }}{% endif %}: {{ stage.count }}</a>{% endif %}{% endfor %}</div></section>
+    <section class="overview-panel trend-panel" aria-labelledby="trend-heading">
+    <div class="panel-heading"><div><p class="eyebrow">Performance over time</p><h2 id="trend-heading">Every send tells a story.</h2></div><div class="chart-legend"><span>● Sent</span><span>● Received a reply</span><span>&#9679; Opens</span><span>&#9679; Clicks</span></div></div>
+    {% if stats.total %}<div class="campaign-chart"><canvas id="campaign-chart" role="img" aria-label="Daily sent emails, replies, opens, and clicks in the selected period"></canvas></div><p class="stat-note">{{ stats.total|intcomma }} emails sent · {{ stats.opens|intcomma }} emails opened · {{ stats.clicks|intcomma }} emails clicked · {{ stats.replies|intcomma }} unique contacts replied · {{ stats.bookings|intcomma }} emails attributed to bookings. Opens, clicks, and replies are grouped by the original send date. Opens and clicks count each email once.</p>
+    {% else %}<div class="chart-empty"><strong>A clean slate.</strong><p>No emails sent {% if selected_campaign %}for this campaign {% endif %}in this period. Choose another date range to explore its history.</p></div>{% endif %}
+    <details class="chart-data"><summary>View daily data</summary><div class="overview-table-scroll"><table><thead><tr><th>Date</th><th>Sent</th><th>Received a reply</th><th>Opens</th><th>Clicks</th></tr></thead><tbody>{% for day in chart_data %}<tr><td>{{ day.label }}</td><td>{{ day.sent }}</td><td>{{ day.replied }}</td><td>{{ day.opens }}</td><td>{{ day.clicks }}</td></tr>{% endfor %}</tbody></table></div></details>
+  </section>
+
+  {% if selected_campaign and can_edit_limits %}<details class="cole-card" style="margin-top:20px"><summary>Campaign sending settings</summary>        <form id="daily-limit-form" class="daily-limit-form" data-url="/api/campaigns/{{ selected_campaign.pk }}/update/">
+          {% csrf_token %}<label for="daily-limit">Campaign daily limit</label>
+          <input id="daily-limit" name="daily_send_limit" type="number" min="0" max="100000" step="1" placeholder="Use shared cap" value="{{ daily_limit|default_if_none:'' }}">
+          <button class="wvvy-btn-ghost" type="submit">Save</button>
+          <p id="limit-feedback" role="status" aria-live="polite"></p>
+        </form></details>{% endif %}
+</main>
+{{ chart_data|json_script:'campaign-chart-data' }}
+{% endblock %}
+{% block extra_js %}<script src="{% static 'crm/campaign-dashboard.js' %}"></script>{% endblock %}

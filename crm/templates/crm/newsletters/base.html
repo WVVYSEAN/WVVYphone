@@ -1,0 +1,28 @@
+{% extends 'crm/base.html' %}
+{% block title %}Newsletters — WVVYReach{% endblock %}
+{% block content %}
+<style>
+  .nl-layout {max-width:1180px;margin:0 auto;padding:32px 24px}
+  .nl-layout h1 {font-size:28px;font-weight:700;margin:8px 0}
+  .nl-layout h2 {font-size:18px;font-weight:650;margin-bottom:16px}
+  .nl-muted {color:var(--text-tertiary);font-size:14px}
+  .nl-card {padding:24px;margin:20px 0}
+  .nl-row {display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+  .nl-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:24px}
+  .nl-layout form p {margin:12px 0}
+  .nl-layout label {display:block;font-size:14px;margin-bottom:6px}
+  .nl-layout input:not([type=checkbox]), .nl-layout textarea {width:100%;padding:10px 12px;border:1px solid var(--border-default);border-radius:8px;background:var(--bg-base);color:var(--text-primary)}
+  .nl-layout input[type=checkbox] {margin-right:8px}
+  .nl-layout code, .nl-layout pre {overflow-wrap:anywhere;white-space:pre-wrap;font-size:13px}
+  .nl-layout table {width:100%;border-collapse:collapse;font-size:14px}
+  .nl-layout th, .nl-layout td {padding:12px 8px;text-align:left;border-bottom:1px solid var(--border-subtle)}
+  .nl-error {padding:12px;border:1px solid #f87171;color:#f87171;border-radius:8px;margin:16px 0}
+  .nl-notice {padding:12px;border:1px solid var(--border-default);border-radius:8px;margin:16px 0}
+  .nl-layout .errorlist {color:#f87171;font-size:13px}
+  .nl-link {color:var(--cyan);text-decoration:underline}
+  .nl-scroll {overflow-x:auto}
+</style>
+<main class="nl-layout">
+  {% block newsletter_content %}{% endblock %}
+</main>
+{% endblock %}

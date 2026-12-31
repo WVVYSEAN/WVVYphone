@@ -1,0 +1,727 @@
+{% extends 'crm/base.html' %}
+{% load static %}
+
+{% block title %}Find leads — WVVYReach{% endblock %}
+
+{% block content %}
+<style>
+  #import-bar { margin-block: 24px; }
+  #job-panel { margin-block: 24px; }
+  /* Multi-select dropdown: a button that opens a checkbox list. */
+  .ms        { position: relative; }
+  .ms-btn    { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+               padding: 8px 12px; border: 1px solid #3f3f46; border-radius: 8px; background: #27272a;
+               color: #a1a1aa; font-size: 0.875rem; text-align: left; }
+  .ms-btn.has-value { color: #fff; }
+  .ms-btn:hover, .ms.open .ms-btn { border-color: #71717a; }
+  .ms-panel  { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 40; min-width: 260px;
+               background: #18181b; border: 1px solid #3f3f46; border-radius: 8px; box-shadow: 0 10px 30px rgba(0,0,0,.5); }
+  .ms-search { width: 100%; background: #27272a; border: 0; border-bottom: 1px solid #3f3f46; border-radius: 8px 8px 0 0;
+               color: #fff; font-size: 0.8125rem; padding: 8px 10px; outline: none; }
+  .ms-search::placeholder { color: #71717a; }
+  .ms-list   { max-height: 260px; overflow-y: auto; padding: 4px 0; }
+  .ms-opt    { display: flex; align-items: center; gap: 8px; padding: 6px 10px; font-size: 0.8125rem;
+               color: #d4d4d8; cursor: pointer; }
+  .ms-opt:hover { background: #27272a; color: #fff; }
+  .ms-opt input { accent-color: #fff; }
+  .ms-note   { padding: 8px 10px; font-size: 0.75rem; color: #a1a1aa; }
+  .ms-foot   { display: flex; justify-content: space-between; border-top: 1px solid #3f3f46; padding: 6px 8px; }
+  .ms-foot button { font-size: 0.75rem; font-weight: 600; color: #a1a1aa; padding: 4px 8px; border-radius: 6px; }
+  .ms-foot button:hover { color: #fff; background: #27272a; }
+  .ms-chips  { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+  .ms-chip   { display: inline-flex; align-items: center; gap: 4px; background: #3f3f46; color: #e4e4e7;
+               font-size: 0.75rem; font-weight: 500; border-radius: 6px; padding: 2px 6px; }
+  .ms-chip button { color: #a1a1aa; line-height: 1; }
+  .ms-chip button:hover { color: #fff; }
+</style>
+
+<main class="cole-page cole-leads">
+<header class="cole-page-heading"><div><h1>Find leads</h1><p>Search for new people, or upload a list you already have.</p></div></header>
+{% if not has_key or zb_warning %}<section class="cole-notice" style="margin-bottom:24px" aria-label="Setup needed"><div><strong>Let's get you set up</strong><p class="cole-muted">{% if not has_key %}Search needs a Prospeo key. {% endif %}{% if zb_warning %}{{ zb_warning }}{% endif %}</p></div><a href="/settings/?section=leads" class="cole-secondary">Open sending and lead settings</a></section>{% endif %}
+<nav class="cole-tabs" aria-label="How to add people"><a href="/leads/search/" {% if not schedule_mode %}aria-current="page"{% endif %}>Search for people</a><a href="/leads/import/">Upload a list</a><a href="/leads/schedule/" {% if schedule_mode %}aria-current="page"{% endif %}>Schedule Search</a></nav>
+<div class="cole-grid" style="margin-bottom:24px"><fieldset {% if not has_key %}disabled{% endif %} style="min-width:0" class="cole-stack"><section class="cole-card"><h2>1. Who are you looking for?</h2><div class="cole-stack"><div class="cole-field"><label>Job titles</label><div class="ms" data-key="job_titles" data-source="job_title" data-noun="job titles"></div></div><div class="cole-field"><label>Where they live</label><div class="ms" data-key="person_locations" data-source="location" data-noun="locations"></div></div><div class="cole-field"><label>How senior</label><div class="cole-lead-choices">{% for val in seniority_options %}<label><input type="checkbox" value="{{ val }}" class="seniority-cb sr-only"><span>{{ val }}</span></label>{% endfor %}</div></div></div></section><section class="cole-card"><h2>2. What kind of company?</h2><div class="cole-stack"><div class="cole-field"><label>Industry</label><div class="ms" data-key="industries" data-source="static:industry-options" data-noun="industries"></div></div><div class="cole-field"><label>Company size</label><div class="cole-lead-choices">{% for val in headcount_options %}<label><input type="checkbox" value="{{ val }}" class="headcount-cb sr-only"><span>{{ val }}</span></label>{% endfor %}</div></div></div></section><details class="cole-card"><summary>More filters: experience, department, technology and funding</summary><div class="cole-stack" style="margin-top:20px"><div class="cole-field"><label>Years of experience</label><div class="cole-row"><select id="f-exp-min"><option value="">Any minimum</option>{% for n in experience_options %}<option value="{{ n }}">{{ n }} years</option>{% endfor %}</select><select id="f-exp-max"><option value="">Any maximum</option>{% for n in experience_options %}{% if n %}<option value="{{ n }}">{{ n }} years</option>{% endif %}{% endfor %}</select></div></div><div class="cole-field"><label>Exclude job titles</label><div class="ms" data-key="job_titles_exclude" data-source="job_title" data-noun="job titles"></div></div><div class="cole-field"><label>Department</label><div class="cole-lead-choices">{% for val in department_options %}<label><input type="checkbox" value="{{ val }}" class="department-cb sr-only"><span>{{ val }}</span></label>{% endfor %}</div></div><div class="cole-field"><label>Company headquarters</label><div class="ms" data-key="company_locations" data-source="location" data-noun="locations"></div></div><div class="cole-field"><label>Technologies used</label><div class="ms" data-key="technologies" data-source="technology" data-noun="technologies"></div></div><div class="cole-field"><label>Funding stage</label><div class="cole-lead-choices">{% for val in funding_options %}<label><input type="checkbox" value="{{ val }}" class="funding-cb sr-only"><span>{{ val }}</span></label>{% endfor %}</div></div></div></details>{% if schedule_mode %}{% include "crm/_prospeo_schedule_form.html" %}{% endif %}</fieldset><aside><div class="cole-card" style="position:sticky;top:20px"><h2>Your search</h2><p id="cole-search-summary" class="cole-muted">Choose who you want to reach. Your search takes shape here.</p><button onclick="runSearch(1)" {% if not has_key %}disabled{% endif %} class="cole-primary" style="width:100%;margin-top:24px">Find people</button><button onclick="clearFilters()" class="cole-outline" style="width:100%;margin-top:10px">Clear filters</button><p id="search-status" class="cole-meta" style="margin-top:14px" role="status"></p><div id="search-error" class="hidden cole-error" role="alert" style="margin-top:12px"></div>{% if schedule_mode %}{% include "crm/_prospeo_schedule_panel.html" %}{% endif %}</div></aside></div>
+  <section class="cole-card" style="margin-bottom:24px" aria-label="Prospeo availability">
+    <h2>Available to import</h2>
+    <p id="prospeo-availability" class="cole-muted" role="status">Checking Prospeo availability…</p>
+    <button type="button" class="cole-outline" onclick="refreshAvailability()">Refresh availability</button>
+  </section>
+  <!-- ═══ SAVED SEARCHES ═══ -->
+  <div class="bg-zinc-900 rounded-xl border border-zinc-800 overflow-hidden">
+    <div class="px-6 py-4 border-b border-zinc-800">
+      <h2 class="text-sm font-bold text-zinc-300 uppercase tracking-wide">Saved Searches</h2>
+    </div>
+    <div class="overflow-x-auto">
+      <table class="w-full text-sm whitespace-nowrap">
+        <thead>
+          <tr class="border-b border-zinc-800 text-left">
+            <th class="px-5 py-3 text-xs font-semibold text-zinc-500 uppercase tracking-wide">Name</th>
+            <th class="px-5 py-3 text-xs font-semibold text-zinc-500 uppercase tracking-wide">Last Run</th>
+            <th class="px-5 py-3 text-xs font-semibold text-zinc-500 uppercase tracking-wide">Matches</th>
+            <th class="px-5 py-3 text-xs font-semibold text-zinc-500 uppercase tracking-wide">Imported</th>
+            <th class="px-5 py-3 text-xs font-semibold text-zinc-500 uppercase tracking-wide">Actions</th>
+          </tr>
+        </thead>
+        <tbody id="saved-body" class="divide-y divide-zinc-800"></tbody>
+      </table>
+    </div>
+    <p id="saved-empty" class="hidden px-6 py-5 text-sm text-zinc-500">Searches you run are saved here so you can run them again or import more from them.</p>
+  </div>
+
+  <!-- ═══ IMPORT PROGRESS ═══ -->
+  <div id="job-panel" class="hidden bg-zinc-900 rounded-xl border border-zinc-800 px-5 py-4 space-y-2">
+    <div class="flex items-center justify-between">
+      <span class="text-sm font-semibold text-white">Import</span>
+      <span id="job-label" class="text-xs text-zinc-400"></span>
+    </div>
+    <div class="h-1.5 rounded-full bg-zinc-800 overflow-hidden">
+      <div id="job-bar" class="h-full bg-white transition-all" style="width:0%"></div>
+    </div>
+    <p id="job-detail" class="text-xs text-zinc-500"></p>
+    <div id="job-error" class="hidden rounded-lg border border-red-800 bg-red-950 px-4 py-3 text-sm text-red-300"></div>
+  </div>
+
+  <!-- ═══ IMPORT BAR ═══ -->
+  <div id="import-bar" class="hidden bg-zinc-900 rounded-xl border border-zinc-800 px-5 py-4 flex items-center flex-wrap gap-3">
+    <span class="text-sm font-semibold text-white">Import</span>
+    <select id="import-count"
+            class="text-sm border border-zinc-700 rounded-lg px-3 py-1.5 bg-zinc-800 text-white outline-none focus:ring-2 focus:ring-zinc-600">
+      {% for n in import_sizes %}<option value="{{ n }}"{% if n == 50 %} selected{% endif %}>{{ n }}</option>{% endfor %}
+      <option value="all">ALL</option>
+      <option value="max">Max</option>
+    </select>
+    <span class="text-sm text-zinc-400">contacts to the Hopper</span>
+    <span class="text-xs text-zinc-500">Max uses the available allowance. Skipped contacts count toward your selection. ALL checks up to 25,000 matches, within the daily allowance.</span>
+    <button onclick="importTop()"
+            class="bg-white hover:bg-zinc-100 text-black text-sm font-semibold px-4 py-1.5 rounded-lg transition">
+      Import
+    </button>
+    <button id="import-selected-btn" onclick="importSelected()" class="hidden text-sm font-semibold px-4 py-1.5 rounded-lg border border-zinc-600 text-zinc-200 hover:border-zinc-400 hover:text-white transition"></button>
+  </div>
+
+  <!-- ═══ RESULTS ═══ -->
+  <div id="results-container" class="hidden bg-zinc-900 rounded-xl border border-zinc-800 overflow-hidden">
+    <div class="overflow-x-auto">
+      <table class="w-full text-sm whitespace-nowrap">
+        <thead>
+          <tr class="border-b border-zinc-800 text-left">
+            <th class="px-4 py-3 w-10">
+              <input type="checkbox" id="check-all" onchange="toggleAll(this)"
+                     class="rounded border-zinc-600 bg-zinc-800 focus:ring-zinc-600" />
+            </th>
+            <th class="px-4 py-3 text-xs font-semibold text-zinc-500 uppercase tracking-wide">Name</th>
+            <th class="px-4 py-3 text-xs font-semibold text-zinc-500 uppercase tracking-wide">Title</th>
+            <th class="px-4 py-3 text-xs font-semibold text-zinc-500 uppercase tracking-wide">Company</th>
+            <th class="px-4 py-3 text-xs font-semibold text-zinc-500 uppercase tracking-wide">Location</th>
+          </tr>
+        </thead>
+        <tbody id="results-body" class="divide-y divide-zinc-800"></tbody>
+      </table>
+    </div>
+    <div class="px-5 py-3 border-t border-zinc-800 flex items-center gap-3">
+      <button id="prev-btn" onclick="runSearch(_page - 1)"
+              class="text-xs font-semibold text-zinc-300 hover:text-white px-3 py-1.5 rounded-lg border border-zinc-700 hover:bg-zinc-800 transition disabled:opacity-40">Previous</button>
+      <button id="next-btn" onclick="runSearch(_page + 1)"
+              class="text-xs font-semibold text-zinc-300 hover:text-white px-3 py-1.5 rounded-lg border border-zinc-700 hover:bg-zinc-800 transition disabled:opacity-40">Next</button>
+      <span id="page-label" class="text-xs text-zinc-500"></span>
+    </div>
+  </div>
+
+  <div id="empty-state" class="hidden text-center py-16">
+    <p class="text-sm text-zinc-500">No results found. Try adjusting your filters.</p>
+  </div>
+
+</main>
+
+<!-- ═══ CAMPAIGN SELECTION MODAL ═══ -->
+<div id="campaignModal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
+  <div class="bg-zinc-900 border border-zinc-700 rounded-2xl p-6 w-full max-w-md mx-4 shadow-2xl">
+    <div class="flex items-start justify-between mb-4">
+      <div>
+        <h2 class="text-base font-bold text-white">Import Settings</h2>
+        <p class="text-xs text-zinc-500 mt-1">Choose an optional campaign and list. Leads go to the Hopper and aren't emailed until you press Start Sequence.</p>
+      </div>
+      <button onclick="closeCampaignModal()" class="text-zinc-600 hover:text-white transition ml-4 mt-0.5">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+        </svg>
+      </button>
+    </div>
+
+    <label for="modal-campaign-select" class="block text-xs font-semibold text-zinc-500 mb-1.5">Campaign</label>
+    <select id="modal-campaign-select"
+            class="w-full text-sm border border-zinc-700 rounded-lg px-3 py-2.5 bg-zinc-800 text-white outline-none focus:ring-2 focus:ring-zinc-600 mb-4">
+      <option value="">No campaign — use default email template</option>
+      {% for camp in campaigns %}
+      <option value="{{ camp.id }}">{{ camp.name }}</option>
+      {% endfor %}
+    </select>
+
+    <div id="modal-count-wrap" class="hidden">
+      <label for="modal-count" class="block text-xs font-semibold text-zinc-500 mb-1.5">How many contacts to process (including skips)</label>
+      <select id="modal-count"
+              class="w-full text-sm border border-zinc-700 rounded-lg px-3 py-2.5 bg-zinc-800 text-white outline-none focus:ring-2 focus:ring-zinc-600 mb-4">
+        {% for n in import_sizes %}<option value="{{ n }}"{% if n == 100 %} selected{% endif %}>{{ n }}</option>{% endfor %}
+        <option value="all">ALL</option>
+        <option value="max">Max</option>
+      </select>
+    </div>
+
+    <label for="modal-list-select" class="block text-xs font-semibold text-zinc-500 mb-1.5">List</label>
+    <select id="modal-list-select"
+            class="w-full text-sm border border-zinc-700 rounded-lg px-3 py-2.5 bg-zinc-800 text-white outline-none focus:ring-2 focus:ring-zinc-600 mb-5">
+      <option value="">No list</option>
+      {% for list in contact_lists %}<option value="{{ list.id }}">{{ list.name }}</option>{% endfor %}
+    </select>
+
+    <div class="flex justify-end gap-3">
+      <button onclick="closeCampaignModal()"
+              class="text-sm font-semibold px-4 py-2 rounded-lg border border-zinc-700 text-zinc-400 hover:border-zinc-500 hover:text-white transition">
+        Cancel
+      </button>
+      <button onclick="confirmCampaignModal()"
+              class="text-sm font-semibold px-5 py-2 rounded-lg bg-white hover:bg-zinc-100 text-black transition">
+        Start Import
+      </button>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+{{ saved_searches|json_script:"saved-searches" }}
+{% if latest_job %}{{ latest_job|json_script:"latest-job" }}{% endif %}
+{{ industry_options|json_script:"industry-options" }}
+<script>
+  let _results    = [];
+  let _page       = 1;
+  let _totalPages = 0;
+  let _filters    = null;   // filters of the last successful search
+  let _searching  = false;
+  let _poller     = null;
+  let _totalCount = 0;
+  let _availabilityRefreshing = false;
+
+  async function refreshAvailability() {
+    if (_availabilityRefreshing) return;
+    _availabilityRefreshing = true;
+    const label = document.getElementById('prospeo-availability');
+    try {
+      const response = await fetch('/api/prospeo/availability/');
+      const data = await response.json();
+      if (!response.ok || data.error) throw new Error(data.error || 'Availability could not be checked.');
+      const max = data.max_contacts.toLocaleString();
+      const daily = data.remaining === null ? 'Daily allowance is not yet confirmed; it will be checked during import.'
+        : `${data.remaining.toLocaleString()} daily enrichment requests remaining (last observed).`;
+      label.textContent = `${data.estimated ? 'Estimated maximum' : 'Maximum available'}: ${max} contacts. ${data.remaining_credits.toLocaleString()} credits remaining. ${daily}`;
+      if (data.remaining === 0 && data.resets_at) label.textContent += ` Next allowance check: ${new Date(data.resets_at).toLocaleString()}.`;
+      document.querySelectorAll('option[value="max"]').forEach(option => {
+        if (option.closest('select').id === 'schedule-count') {
+          option.textContent = 'Max (available at run time)';
+          option.disabled = false;
+          return;
+        }
+        option.textContent = `Max (${data.estimated ? 'up to ' : ''}${max})`;
+        option.disabled = data.max_contacts === 0;
+      });
+    } catch (error) {
+      label.textContent = error.message || 'Availability could not be checked. Refresh to try again.';
+      document.querySelectorAll('option[value="max"]').forEach(option => { option.textContent = 'Max (check at import)'; option.disabled = false; });
+    } finally {
+      _availabilityRefreshing = false;
+    }
+  }
+
+  // ── Last search, kept per workspace in this browser ──────────────────────
+  // Lets "import more" happen after a reload or navigating away without
+  // running (and paying for) the search again.
+  const _lastKey = 'leadsearch:last:{{ active_workspace.pk }}';
+
+  function saveLastSearch() {
+    try {
+      localStorage.setItem(_lastKey, JSON.stringify({
+        filters: _filters, page: _page, results: _results, searchId: _currentSearchId,
+        totalPages: _totalPages, totalCount: _totalCount, savedAt: Date.now(),
+      }));
+    } catch (e) {}
+  }
+
+  function forgetLastSearch() {
+    try { localStorage.removeItem(_lastKey); } catch (e) {}
+  }
+
+  function applyFilters(f) {
+    document.querySelectorAll('.ms').forEach(root => root._set(f[root.dataset.key]));
+    [['seniority-cb', 'seniorities'], ['department-cb', 'departments'],
+     ['headcount-cb', 'headcounts'], ['funding-cb', 'funding']].forEach(([cls, key]) => {
+      document.querySelectorAll(`.${cls}`).forEach(cb => { cb.checked = (f[key] || []).includes(cb.value); });
+    });
+    document.getElementById('f-exp-min').value = f.experience_min || '';
+    document.getElementById('f-exp-max').value = f.experience_max || '';
+  }
+
+  // ── Saved searches ────────────────────────────────────────────────────────
+  const _savedSearches = JSON.parse(document.getElementById('saved-searches').textContent);
+  let _currentSearchId = null;   // saved search behind the results on screen
+  let _importSearchId  = null;   // saved search the running import came from
+
+  function renderSavedSearches() {
+    const body = document.getElementById('saved-body');
+    document.getElementById('saved-empty').classList.toggle('hidden', _savedSearches.length > 0);
+    const btn = 'text-xs font-semibold px-2.5 py-1 rounded-lg border border-zinc-700 text-zinc-300 hover:text-white hover:border-zinc-500 transition';
+    body.innerHTML = _savedSearches.map(s => {
+      const when = s.last_run_at
+        ? new Date(s.last_run_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '—';
+      return `
+        <tr class="hover:bg-zinc-800/40 transition">
+          <td class="px-5 py-3 font-medium text-white max-w-md truncate" title="${escHtml(s.name)}">${escHtml(s.name)}</td>
+          <td class="px-5 py-3 text-zinc-400">${escHtml(when)}</td>
+          <td class="px-5 py-3 text-zinc-400">${s.total_count ? s.total_count.toLocaleString() : '—'}</td>
+          <td class="px-5 py-3 text-zinc-400">${s.imported ? s.imported.toLocaleString() : '—'}</td>
+          <td class="px-5 py-3">
+            <div class="flex items-center gap-2">
+              <button type="button" class="${btn}" onclick="runSavedSearch(${s.id})">Run</button>
+              <button type="button" class="text-xs font-semibold px-2.5 py-1 rounded-lg bg-white text-black hover:bg-zinc-100 transition" onclick="importFromSavedSearch(${s.id})">Import</button>
+              <button type="button" class="${btn}" onclick="renameSavedSearch(${s.id})">Rename</button>
+              <button type="button" class="text-xs font-semibold px-2.5 py-1 rounded-lg text-zinc-500 hover:text-red-400 transition" onclick="deleteSavedSearch(${s.id})">Delete</button>
+            </div>
+          </td>
+        </tr>`;
+    }).join('');
+  }
+
+  function upsertSavedSearch(row) {
+    const i = _savedSearches.findIndex(r => r.id === row.id);
+    if (i >= 0) _savedSearches.splice(i, 1);
+    _savedSearches.unshift(row);  // most recently run first
+    renderSavedSearches();
+  }
+
+  function runSavedSearch(id) {
+    const s = _savedSearches.find(r => r.id === id);
+    if (!s) return;
+    applyFilters(s.filters);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    runSearch(1);
+  }
+
+  function importFromSavedSearch(id) {
+    openCampaignModal((campaignId, listId, count) =>
+      startImport({ search_id: id, count, campaign_id: campaignId, list_id: listId }), true);
+  }
+
+  async function renameSavedSearch(id) {
+    const s = _savedSearches.find(r => r.id === id);
+    const name = s && window.prompt('Name this search', s.name);
+    if (!name || !name.trim() || name.trim() === s.name) return;
+    const data = await postJson(`/api/prospeo/searches/${id}/rename/`, { name: name.trim() });
+    if (data.error) { showToast(data.error, true); return; }
+    s.name = data.name;
+    renderSavedSearches();
+  }
+
+  async function deleteSavedSearch(id) {
+    const s = _savedSearches.find(r => r.id === id);
+    if (!s || !window.confirm(`Delete the saved search "${s.name}"? Contacts already imported are kept.`)) return;
+    const data = await postJson(`/api/prospeo/searches/${id}/delete/`, {});
+    if (data.error) { showToast(data.error, true); return; }
+    _savedSearches.splice(_savedSearches.indexOf(s), 1);
+    if (_currentSearchId === id) _currentSearchId = null;
+    renderSavedSearches();
+  }
+
+  function restoreLastSearch() {
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem(_lastKey) || 'null'); } catch (e) {}
+    if (!saved || !saved.filters) return;
+    applyFilters(saved.filters);
+    _filters    = saved.filters;
+    _currentSearchId = saved.searchId || null;
+    _page       = saved.page || 1;
+    _results    = saved.results || [];
+    _totalPages = saved.totalPages || 0;
+    _totalCount = saved.totalCount || 0;
+    const when = new Date(saved.savedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+    document.getElementById('search-status').textContent =
+      `${_totalCount.toLocaleString()} matching people · last search, ${when}`;
+    renderResults();
+  }
+
+  // ── Requests ──────────────────────────────────────────────────────────────
+  // Every call goes through here so a failure always becomes a sentence the
+  // user can act on, whether the server answered with an error message, an
+  // HTML error page, or nothing at all.
+  async function apiCall(url, options = {}) {
+    let resp;
+    try {
+      resp = await fetch(url, options);
+    } catch (e) {
+      return { error: "Couldn't reach the server — check your connection and try again." };
+    }
+    let data = null;
+    try { data = await resp.json(); } catch (e) {}
+    if (data && (resp.ok || data.error)) return data;
+    if (resp.status === 401 || resp.redirected) {
+      return { error: 'Your session has expired — reload the page and sign in again.' };
+    }
+    if (resp.status === 403) {
+      return { error: "The request was blocked (HTTP 403) — reload the page and try again. If it keeps happening, you may not have access to this workspace." };
+    }
+    if (resp.status >= 500) {
+      return { error: `The server hit an error (HTTP ${resp.status}). Try again in a moment — if it keeps happening, the server logs will have the details.` };
+    }
+    return { error: `Unexpected response from the server (HTTP ${resp.status}).` };
+  }
+
+  function postJson(url, body) {
+    return apiCall(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrf() },
+      body: JSON.stringify(body),
+    });
+  }
+
+  function showSearchError(msg) {
+    const box = document.getElementById('search-error');
+    box.textContent = msg || '';
+    box.classList.toggle('hidden', !msg);
+  }
+
+  // ── Multi-select dropdowns ────────────────────────────────────────────────
+  // Every value sent to Prospeo has to be one of its own, so nothing here is
+  // free text. Fixed lists (data-source="static:<json id>") are filtered in
+  // the browser; open-ended ones (locations, job titles, technologies) are
+  // looked up from Prospeo's suggestions as you filter. Either way you can
+  // only tick values that came from Prospeo.
+  const _tags = {};
+
+  function initPicker(root) {
+    const key    = root.dataset.key;
+    const noun   = root.dataset.noun;
+    const source = root.dataset.source;
+    const staticList = source.startsWith('static:')
+      ? JSON.parse(document.getElementById(source.slice(7)).textContent) : null;
+    _tags[key] = [];
+
+    root.innerHTML = `
+      <button type="button" class="ms-btn"><span class="ms-label"></span><span aria-hidden="true">▾</span></button>
+      <div class="ms-panel hidden">
+        <input type="search" class="ms-search" autocomplete="off"
+               placeholder="${staticList ? `Filter ${noun}…` : `Find ${noun}…`}" />
+        <div class="ms-list"></div>
+        <div class="ms-foot"><button type="button" data-act="clear">Clear</button><button type="button" data-act="done">Done</button></div>
+      </div>
+      <div class="ms-chips"></div>`;
+    const btn    = root.querySelector('.ms-btn');
+    const panel  = root.querySelector('.ms-panel');
+    const search = root.querySelector('.ms-search');
+    const list   = root.querySelector('.ms-list');
+    const chips  = root.querySelector('.ms-chips');
+    let results = [], timer = null, seq = 0;
+
+    const renderButton = () => {
+      const n = _tags[key].length;
+      root.querySelector('.ms-label').textContent = n ? `${n} selected` : `Any`;
+      btn.classList.toggle('has-value', n > 0);
+      chips.innerHTML = _tags[key].map((v, i) =>
+        `<span class="ms-chip">${escHtml(v)}<button type="button" data-i="${i}" aria-label="Remove ${escHtml(v)}">&times;</button></span>`).join('');
+    };
+    const renderList = note => {
+      // Selected values stay at the top so they can be unticked from here too
+      const shown = [..._tags[key], ...results.filter(v => !_tags[key].includes(v))];
+      list.innerHTML = shown.map(v => `
+        <label class="ms-opt"><input type="checkbox" value="${escHtml(v)}" ${_tags[key].includes(v) ? 'checked' : ''}/>${escHtml(v)}</label>`).join('')
+        + (note ? `<div class="ms-note">${escHtml(note)}</div>` : '');
+    };
+    const refresh = () => {
+      const q = search.value.trim();
+      if (staticList) {
+        const ql = q.toLowerCase();
+        results = staticList.filter(v => !ql || v.toLowerCase().includes(ql));
+        return renderList(results.length ? '' : `No ${noun} match "${q}"`);
+      }
+      clearTimeout(timer);
+      if (q.length < 2) {
+        results = [];
+        return renderList(`Type at least 2 letters to look up ${noun} in Prospeo`);
+      }
+      renderList(`Looking up ${noun}…`);
+      timer = setTimeout(async () => {
+        const mine = ++seq;
+        const data = await apiCall(`/api/prospeo/suggest/?kind=${source}&q=${encodeURIComponent(q)}`);
+        if (mine !== seq) return;  // a newer keystroke already fired
+        if (data.error) { results = []; return renderList(data.error); }
+        results = data.suggestions || [];
+        renderList(results.length ? '' : `Prospeo has no ${noun} matching "${q}"`);
+      }, 250);
+    };
+    const open  = () => { panel.classList.remove('hidden'); root.classList.add('open'); refresh(); search.focus(); };
+    const close = () => { panel.classList.add('hidden'); root.classList.remove('open'); };
+
+    btn.addEventListener('click', () => panel.classList.contains('hidden') ? open() : close());
+    search.addEventListener('input', refresh);
+    search.addEventListener('keydown', e => { if (e.key === 'Escape') close(); if (e.key === 'Enter') e.preventDefault(); });
+    list.addEventListener('change', e => {
+      const v = e.target.value;
+      _tags[key] = e.target.checked ? [..._tags[key], v] : _tags[key].filter(x => x !== v);
+      renderButton();
+    });
+    panel.querySelector('[data-act="clear"]').addEventListener('click', () => { _tags[key] = []; renderButton(); renderList(); });
+    panel.querySelector('[data-act="done"]').addEventListener('click', close);
+    chips.addEventListener('click', e => {
+      const b = e.target.closest('button[data-i]');
+      if (!b) return;
+      _tags[key].splice(+b.dataset.i, 1);
+      renderButton();
+      if (!panel.classList.contains('hidden')) renderList();
+    });
+    document.addEventListener('click', e => { if (!root.contains(e.target)) close(); });
+
+    root._clear = () => { _tags[key] = []; search.value = ''; results = []; renderButton(); close(); };
+    root._set = vals => { _tags[key] = [...(vals || [])]; renderButton(); };
+    renderButton();
+  }
+
+  document.querySelectorAll('.ms').forEach(initPicker);
+
+  function getChecked(cls) {
+    return Array.from(document.querySelectorAll(`.${cls}:checked`)).map(cb => cb.value);
+  }
+
+  function updateColeSummary() {
+    const titles = _tags.job_titles || [], places = _tags.person_locations || [], sizes = getChecked('headcount-cb'), senior = getChecked('seniority-cb');
+    const parts = [titles.length ? titles.join(', ') : 'People', places.length ? 'in ' + places.join(', ') : 'in any location', senior.length ? 'at ' + senior.join(' or ') + ' level' : '', sizes.length ? 'at companies with ' + sizes.join(' or ') + ' employees' : ''];
+    document.getElementById('cole-search-summary').textContent = parts.filter(Boolean).join(' ') + '.';
+  }
+  document.querySelector('.cole-leads').addEventListener('change', updateColeSummary);
+  document.querySelector('.cole-leads').addEventListener('click', () => setTimeout(updateColeSummary, 0));
+
+  function buildFilters() {
+    return {
+      ..._tags,
+      seniorities:      getChecked('seniority-cb'),
+      departments:      getChecked('department-cb'),
+      headcounts:       getChecked('headcount-cb'),
+      funding:          getChecked('funding-cb'),
+      experience_min:   document.getElementById('f-exp-min').value,
+      experience_max:   document.getElementById('f-exp-max').value,
+    };
+  }
+
+  // ── Search ────────────────────────────────────────────────────────────────
+  async function runSearch(page) {
+    if (_searching || page < 1) return;
+    _searching = true;
+    const status  = document.getElementById('search-status');
+    // A new search (page 1) re-reads the form; paging keeps the last filters
+    const filters = page === 1 ? JSON.parse(JSON.stringify(buildFilters())) : _filters;
+    status.textContent = 'Searching…';
+    showSearchError('');
+    try {
+      const data = await postJson('/api/prospeo/search/', { page, filters });
+      if (data.error) {
+        status.textContent = '';
+        showSearchError(data.error);
+        return;
+      }
+      _filters    = filters;
+      _page       = page;
+      _results    = data.people || [];
+      _totalPages = data.total_pages || 0;
+      _totalCount = data.total_count || 0;
+      if (data.search) { _currentSearchId = data.search.id; upsertSavedSearch(data.search); }
+      status.textContent = `${_totalCount.toLocaleString()} matching people`;
+      renderResults();
+      saveLastSearch();
+    } finally {
+      _searching = false;
+    }
+  }
+
+  function renderResults() {
+    const has = _results.length > 0;
+    document.getElementById('results-container').classList.toggle('hidden', !has);
+    document.getElementById('import-bar').classList.toggle('hidden', !has);
+    document.getElementById('empty-state').classList.toggle('hidden', has);
+    document.getElementById('check-all').checked = false;
+
+    document.getElementById('results-body').innerHTML = _results.map((p, i) => {
+      const hue = [...(p.name || '')].reduce((a, c) => a + c.charCodeAt(0), 0) % 360;
+      return `
+        <tr class="hover:bg-zinc-800 transition${p.in_crm ? ' opacity-50' : ''}">
+          <td class="px-4 py-3">
+            ${p.in_crm
+              ? `<span class="inline-flex px-1.5 py-0.5 rounded text-[10px] font-semibold bg-zinc-800 text-zinc-400 border border-zinc-700" title="Already imported">In CRM</span>`
+              : `<input type="checkbox" class="row-check rounded border-zinc-600 bg-zinc-800 focus:ring-zinc-600" data-idx="${i}" onchange="updateSelected()" />`}
+          </td>
+          <td class="px-4 py-3">
+            <div class="flex items-center gap-2.5">
+              <span class="inline-flex items-center justify-center w-7 h-7 rounded-full text-xs font-bold text-white shrink-0"
+                    style="background:hsl(${hue},45%,40%)">${escHtml((p.name || '?')[0].toUpperCase())}</span>
+              <span class="font-medium text-white">${escHtml(p.name || '—')}</span>
+            </div>
+          </td>
+          <td class="px-4 py-3 text-zinc-400 max-w-[220px] truncate" title="${escHtml(p.title)}">${escHtml(p.title || '—')}</td>
+          <td class="px-4 py-3 text-zinc-400">${escHtml(p.company || '—')}</td>
+          <td class="px-4 py-3 text-zinc-500">${escHtml(p.location || '—')}</td>
+        </tr>`;
+    }).join('');
+
+    document.getElementById('prev-btn').disabled = _page <= 1;
+    document.getElementById('next-btn').disabled = _page >= _totalPages;
+    document.getElementById('page-label').textContent =
+      _totalPages ? `Page ${_page} of ${_totalPages.toLocaleString()}` : '';
+    updateSelected();
+  }
+
+  function toggleAll(cb) {
+    document.querySelectorAll('.row-check').forEach(c => c.checked = cb.checked);
+    updateSelected();
+  }
+
+  function selectedIds() {
+    return Array.from(document.querySelectorAll('.row-check:checked'))
+      .map(cb => _results[parseInt(cb.dataset.idx)]?.id).filter(Boolean);
+  }
+
+  function updateSelected() {
+    const n   = selectedIds().length;
+    const btn = document.getElementById('import-selected-btn');
+    btn.classList.toggle('hidden', n === 0);
+    btn.textContent = `Import ${n} selected`;
+  }
+
+  // ── Campaign modal ────────────────────────────────────────────────────────
+  let _campaignModalCallback = null;
+
+  function openCampaignModal(callback, askCount = false) {
+    _campaignModalCallback = callback;
+    document.getElementById('modal-count-wrap').classList.toggle('hidden', !askCount);
+    document.getElementById('modal-campaign-select').value = '';
+    document.getElementById('modal-list-select').value = '';
+    document.getElementById('campaignModal').classList.remove('hidden');
+  }
+
+  function closeCampaignModal() {
+    document.getElementById('campaignModal').classList.add('hidden');
+    _campaignModalCallback = null;
+  }
+
+  function confirmCampaignModal() {
+    const campaignId = document.getElementById('modal-campaign-select').value || null;
+    const listId     = document.getElementById('modal-list-select').value || null;
+    const count      = document.getElementById('modal-count').value;
+    const cb = _campaignModalCallback;
+    closeCampaignModal();
+    if (cb) cb(campaignId, listId, count);
+  }
+
+  document.getElementById('campaignModal').addEventListener('click', function(e) {
+    if (e.target === this) closeCampaignModal();
+  });
+
+  // ── Import ────────────────────────────────────────────────────────────────
+  function importTop() {
+    const count = document.getElementById('import-count').value;
+    openCampaignModal((campaignId, listId) =>
+      startImport({ filters: _filters, search_id: _currentSearchId, count,
+                    campaign_id: campaignId, list_id: listId }));
+  }
+
+  function importSelected() {
+    const ids = selectedIds();
+    if (!ids.length) return;
+    openCampaignModal((campaignId, listId) =>
+      startImport({ person_ids: ids, campaign_id: campaignId, list_id: listId }));
+  }
+
+  async function startImport(body) {
+    const data = await postJson('/api/prospeo/import/', body);
+    if (data.job_id && !data.error) _importSearchId = body.search_id || null;
+    if (data.job_id) startPolling(data.job_id);
+    if (data.error) { showToast(data.error, true); return; }
+    showToast(`Processing up to ${data.count} contacts, including skips…`);
+  }
+
+  function startPolling(jobId) {
+    if (_poller) clearInterval(_poller);
+    document.getElementById('job-panel').classList.remove('hidden');
+    pollJob(jobId);
+    _poller = setInterval(() => pollJob(jobId), 2000);
+  }
+
+  async function pollJob(jobId) {
+    try {
+      const job = await (await fetch(`/api/tasks/${jobId}/status/`)).json();
+      renderJob(job);
+      if (['succeeded', 'failed'].includes(job.status)) {
+        clearInterval(_poller);
+        _poller = null;
+        refreshAvailability();
+        if (job.leads_imported && _importSearchId) {
+          const row = _savedSearches.find(r => r.id === _importSearchId);
+          if (row) { row.imported += job.leads_imported; renderSavedSearches(); }
+          _importSearchId = null;
+        }
+        if (job.leads_imported && _filters) runSearch(_page);
+      }
+    } catch (e) {}
+  }
+
+  function renderJob(job) {
+    const bar    = document.getElementById('job-bar');
+    const label  = document.getElementById('job-label');
+    const detail = document.getElementById('job-detail');
+    const errBox = document.getElementById('job-error');
+    const counts = `${job.leads_imported} imported · ${job.leads_filtered} skipped`;
+
+    errBox.classList.toggle('hidden', job.status !== 'failed');
+    if (job.status === 'failed') {
+      bar.style.width = '100%';
+      bar.className = 'h-full bg-red-500 transition-all';
+      label.textContent = 'Import failed';
+      detail.textContent = job.leads_imported
+        ? `${counts} before it stopped — the imported contacts are in the Hopper.`
+        : counts;
+      errBox.textContent = job.error_message
+        || 'The import stopped without recording a reason. Try again — if it keeps happening, the server logs will have the details.';
+      return;
+    }
+    bar.className = 'h-full bg-white transition-all';
+    if (job.status === 'succeeded') {
+      bar.style.width = '100%';
+      label.textContent = job.result_message ? 'Stopped at daily allowance' : 'Done';
+      detail.innerHTML = `${escHtml(counts)} · <a href="/contacts/hopper/" class="underline hover:text-white">view the Hopper</a>`;
+      if (job.result_message) detail.append(document.createTextNode(` · ${job.result_message}`));
+      return;
+    }
+    bar.style.width = '15%';
+    label.textContent = 'Finding contacts and their emails…';
+    detail.textContent = `${counts} · this can take several minutes; you can leave this page and come back`;
+  }
+
+  function clearFilters() {
+    document.querySelectorAll('.ms').forEach(f => f._clear());
+    ['f-exp-min', 'f-exp-max'].forEach(id => document.getElementById(id).value = '');
+    document.querySelectorAll('.seniority-cb, .department-cb, .headcount-cb, .funding-cb')
+      .forEach(cb => cb.checked = false);
+    document.getElementById('search-status').textContent = '';
+    showSearchError('');
+    _filters = null;
+    _currentSearchId = null;
+    forgetLastSearch();
+    _results = [];
+    ['results-container', 'import-bar', 'empty-state']
+      .forEach(id => document.getElementById(id).classList.add('hidden'));
+  }
+
+  renderSavedSearches();
+  refreshAvailability();
+  restoreLastSearch();
+  {% if active_job_id %}startPolling({{ active_job_id }});{% endif %}
+  {% if latest_job %}
+  document.getElementById('job-panel').classList.remove('hidden');
+  renderJob(JSON.parse(document.getElementById('latest-job').textContent));
+  {% endif %}
+</script>
+{% if schedule_mode %}<script src="{% static 'crm/prospeo-schedules.js' %}"></script>{% endif %}
+{% endblock %}

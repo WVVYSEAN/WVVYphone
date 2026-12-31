@@ -1,0 +1,39 @@
+{% extends 'crm/auth_base.html' %}
+
+{% comment %}
+Shown for every address that gets submitted, invited or not.
+
+The wording has to be true in both cases, so it says a link has been sent if the
+address has access rather than promising one unconditionally — otherwise someone
+uninvited waits for mail that will never arrive, and the page becomes a way to test
+which addresses have accounts.
+{% endcomment %}
+
+{% block title %}Check your email{% endblock %}
+{% block subtitle %}Check your email{% endblock %}
+
+{% block card %}
+
+  <div class="icon-badge" aria-hidden="true">
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#00e8c8"
+         stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="2.5" y="4.5" width="19" height="15" rx="2.5"/>
+      <path d="M3 7l9 6 9-6"/>
+    </svg>
+  </div>
+
+  <p class="body-copy">
+    If <span class="mono-email">{{ email }}</span> has access, a sign-in link is on
+    its way. It works once and expires in <strong>{{ minutes }} minutes</strong>.
+  </p>
+
+  <a href="/auth/login/" class="link-btn" style="display:block;text-decoration:none;">
+    Back to sign in
+  </a>
+
+  <p class="login-footer">
+    Nothing after a minute or two? Check spam, or ask the administrator whether
+    you've been invited.
+  </p>
+
+{% endblock %}

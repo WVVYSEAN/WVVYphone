@@ -1,0 +1,6 @@
+# Initial deployment bundle includes a sanitized snapshot under .dev/.
+# The dev database and media volume persist independently of the app container.
+[deploy]
+startCommand = "/app/.venv/bin/python manage.py migrate --noinput && /app/.venv/bin/python manage.py bootstrap_dev --fixture /app/.dev/snapshot.json.gz --media /app/.dev/media && /app/.venv/bin/python manage.py collectstatic --noinput && /app/.venv/bin/gunicorn config.wsgi --bind 0.0.0.0:$PORT --log-file - --access-logfile -"
+healthcheckPath = "/auth/login/"
+healthcheckTimeout = 300

@@ -1,0 +1,7 @@
+# Legacy Config as Code reference. New Railway services cannot opt into this
+# file; configure these deployment settings directly or through Railway IaC.
+# Production newsletter-worker uses these settings directly. See docs/newsletters.md.
+[deploy]
+cronSchedule = "*/5 * * * *"
+startCommand = "/app/.venv/bin/python manage.py send_newsletters --limit 500"
+restartPolicyType = "NEVER"

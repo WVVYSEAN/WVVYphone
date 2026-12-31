@@ -1,0 +1,39 @@
+{% extends 'crm/newsletters/base.html' %}
+{% block newsletter_content %}
+<a class="nl-link" href="{% url 'newsletter_list' broadcast.newsletter_list_id %}">← {{ broadcast.newsletter_list.name }}</a>
+<div class="nl-row"><h1>{{ broadcast.subject }}</h1><span class="nl-muted">{{ broadcast.get_status_display }}</span></div>
+{% if error %}<div class="nl-error" role="alert">{{ error }}</div>{% endif %}
+{% if notice %}<div class="nl-notice" role="status">{{ notice }}</div>{% endif %}
+{% if broadcast.status == 'draft' %}
+<div class="nl-grid">
+  <section class="wvvy-card nl-card">
+    <h2>Compose</h2>
+    <p class="nl-muted">Write your newsletter as text. Line breaks are preserved and an unsubscribe footer is added automatically.</p>
+    {% if is_workspace_admin %}<form method="post">{% csrf_token %}<input type="hidden" name="action" value="save">{{ form.as_p }}<button type="submit" class="wvvy-btn-primary">Save draft</button></form>
+    {% else %}<p>{{ broadcast.body|linebreaksbr }}</p>{% endif %}
+  </section>
+  <section class="wvvy-card nl-card">
+    <h2>Preview saved draft</h2>
+    <iframe title="Newsletter preview" sandbox="" src="{% url 'newsletter_preview' broadcast.pk %}" style="width:100%;height:440px;border:1px solid var(--border-default);background:white;border-radius:8px"></iframe>
+    {% if is_workspace_admin %}
+    <p class="nl-muted">Save your changes before previewing, testing, or sending.</p>
+    <form method="post">{% csrf_token %}<input type="hidden" name="action" value="test"><button type="submit" class="wvvy-btn-primary">Send test to my email</button></form>
+    <hr style="margin:24px 0;border-color:var(--border-default)">
+    <form method="post">{% csrf_token %}<input type="hidden" name="action" value="queue">
+      <label><input type="checkbox" name="reviewed" required>I have reviewed the saved draft and am ready to send it to this list.</label>
+      <button type="submit" class="wvvy-btn-primary" style="margin-top:12px">Send newsletter</button>
+    </form>
+    {% endif %}
+  </section>
+</div>
+{% else %}
+<section class="wvvy-card nl-card">
+  <div class="nl-row"><h2>Delivery progress</h2><a class="nl-link" href="{% url 'newsletter_broadcast' broadcast.pk %}">Refresh status</a></div>
+  {% if is_workspace_admin and broadcast.status == 'queued' %}<form method="post">{% csrf_token %}<input type="hidden" name="action" value="resume"><button class="wvvy-btn-primary" type="submit">Resume pending sends</button></form>{% endif %}
+  <p class="nl-muted">Accepted means the email provider accepted the message. Check Resend for inbox delivery details. Skips reflect opt-outs or suppression; “Needs review” is never retried automatically.</p>
+  <div class="nl-row" style="justify-content:flex-start;margin:20px 0">{% for count in counts %}<div class="wvvy-card" style="padding:16px"><strong>{{ count.total }}</strong><br><span class="nl-muted">{% if count.status == 'sent' %}Accepted{% else %}{{ count.status|capfirst }}{% endif %}</span></div>{% endfor %}</div>
+  <div class="nl-scroll"><table><thead><tr><th>Email</th><th>Status</th><th>Details</th></tr></thead><tbody>{% for delivery in deliveries %}<tr><td>{{ delivery.email }}</td><td>{{ delivery.get_status_display }}</td><td>{{ delivery.error }}</td></tr>{% empty %}<tr><td colspan="3">All recipients accepted by the provider.</td></tr>{% endfor %}</tbody></table></div>
+</section>
+<section class="wvvy-card nl-card"><h2>Sent content</h2><p>{{ broadcast.body|linebreaksbr }}</p></section>
+{% endif %}
+{% endblock %}

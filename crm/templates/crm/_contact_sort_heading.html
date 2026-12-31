@@ -1,0 +1,7 @@
+<th data-contact-column="{{ key }}"{% if optional %} class="contact-col-hidden px-4 py-3 wvvy-section-label"{% else %} class="px-4 py-3 wvvy-section-label"{% endif %} style="font-size:0.6875rem">
+  <a class="contacts-sort" data-sort-column="{{ key }}"
+     href="?sort={{ key }}&dir={% if sort == key and direction == 'asc' %}desc{% else %}asc{% endif %}&per={{ per }}{% if query %}&q={{ query|urlencode }}{% endif %}">
+    {{ label }}
+    {% if sort == key %}<span class="contacts-sort-arrow">{% if direction == 'asc' %}↑{% else %}↓{% endif %}</span>{% endif %}
+  </a>
+</th>

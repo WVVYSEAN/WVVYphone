@@ -1,0 +1,23 @@
+{% extends 'crm/base.html' %}
+{% block title %}Find Socials{% endblock %}
+{% block content %}
+<main class="cole-page">
+<h1>Find Socials</h1>
+<p>Status: {{ scan.status }} &middot; {{ scan.results|length }} of {{ scan.targets|length }} checked.</p>
+<p>Suggestions from public company websites may be incorrect. Review the profile and source before saving. Existing links are preserved.</p>
+{% if scan.error %}<p role="alert">{{ scan.error }}</p>{% endif %}
+{% if scan.status == 'running' or scan.status == 'queued' %}<p>This scan runs in the background. <a href="{% url 'social_scan' scan.pk %}">Refresh progress</a></p>{% endif %}
+{% for result in scan.results %}
+<section class="cole-card" style="margin-top:20px"><h2>{{ result.target.name }}</h2><p>{{ result.note }}</p>
+{% with ri=forloop.counter0 %}
+{% for candidate in result.candidates %}
+<div class="cole-row" style="margin-top:12px;flex-wrap:wrap">
+<a href="{{ candidate.url }}" target="_blank" rel="noopener noreferrer">{{ candidate.network|title }}: {{ candidate.url }}</a>
+<a href="{{ candidate.source }}" target="_blank" rel="noopener noreferrer">Source page</a>
+{% if candidate.saved %}<span>Saved</span>{% elif scan.status == 'complete' %}
+<form method="post" action="{% url 'social_accept' scan.pk %}">{% csrf_token %}<input type="hidden" name="result" value="{{ ri }}"><input type="hidden" name="candidate" value="{{ forloop.counter0 }}"><button class="cole-outline">Save reviewed link</button></form>
+{% endif %}</div>
+{% endfor %}{% endwith %}</section>
+{% endfor %}
+</main>
+{% endblock %}

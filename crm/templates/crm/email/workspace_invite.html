@@ -1,0 +1,128 @@
+{% comment %}
+The HTML half of the invite. Deliberately the same words, in the same order, as
+workspace_invite.txt — if the two drift, the people whose gateway strips HTML get a
+different set of instructions from everyone else.
+
+Same email-client constraints as login_link.html: table layout, padding on the <td>
+of the button because Word's engine ignores it on the anchor, no images or webfonts,
+and small print at #9899b0 rather than the app's #5a5b72, which measures 2.51:1 on
+this card.
+{% endcomment %}<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="x-apple-disable-message-reformatting" />
+  <title>You've been added to {{ workspace_name }} on WVVYReach</title>
+</head>
+<body style="margin:0;padding:0;background-color:#0b0d12;">
+
+  <div style="display:none;font-size:1px;color:#0b0d12;line-height:1px;max-height:0;max-width:0;opacity:0;overflow:hidden;">
+    {{ inviter }} gave you {{ role }} access. Here's how to sign in.
+    &#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;
+  </div>
+
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"
+         style="background-color:#0b0d12;">
+    <tr>
+      <td align="center" style="padding:32px 16px;">
+
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"
+               style="max-width:520px;background-color:#1c1e28;border:1px solid rgba(255,255,255,0.10);border-radius:16px;">
+
+          <tr>
+            <td height="3" style="height:3px;line-height:3px;font-size:0;background-color:#00e8c8;border-radius:16px 16px 0 0;">&nbsp;</td>
+          </tr>
+
+          <tr>
+            <td style="padding:36px 32px 32px;font-family:-apple-system,'Segoe UI',Helvetica,Arial,sans-serif;">
+
+              <div style="font-size:20px;font-weight:800;letter-spacing:-0.5px;line-height:1;margin:0 0 28px;">
+                <span style="color:#00e8c8;">WVVY</span><span style="color:#eeeef5;">Reach</span>
+              </div>
+
+              <p style="margin:0 0 8px;font-size:17px;font-weight:700;color:#eeeef5;line-height:1.4;">
+                You've been added to {{ workspace_name }}
+              </p>
+              <p style="margin:0 0 28px;font-size:15px;color:#9899b0;line-height:1.6;">
+                WVVYReach is the tool {{ inviter }} uses to run email outreach for
+                {{ workspace_name }}. You've been given <strong style="color:#eeeef5;">{{ role }}</strong>
+                access.
+              </p>
+
+              <p style="margin:0 0 12px;font-size:12px;font-weight:700;letter-spacing:1px;color:#00e8c8;">
+                TO SIGN IN
+              </p>
+
+              {% comment %}
+              A numbered list rather than only a button, because the button lands on a
+              page that then asks for an address, and someone who doesn't know which
+              address they were invited under gets stuck there. So it's stated.
+              {% endcomment %}
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"
+                     style="margin:0 0 28px;font-size:15px;color:#9899b0;line-height:1.6;">
+                <tr>
+                  <td width="24" valign="top" style="padding:0 0 8px;color:#9899b0;">1.</td>
+                  <td valign="top" style="padding:0 0 8px;">Open the sign-in page</td>
+                </tr>
+                <tr>
+                  <td width="24" valign="top" style="padding:0 0 8px;color:#9899b0;">2.</td>
+                  <td valign="top" style="padding:0 0 8px;">
+                    Enter this address:
+                    <span style="color:#eeeef5;font-weight:600;word-break:break-all;">{{ email }}</span>
+                  </td>
+                </tr>
+                <tr>
+                  <td width="24" valign="top" style="padding:0 0 8px;color:#9899b0;">3.</td>
+                  <td valign="top" style="padding:0 0 8px;">Press &ldquo;Email me a sign-in link&rdquo;</td>
+                </tr>
+                <tr>
+                  <td width="24" valign="top" style="color:#9899b0;">4.</td>
+                  <td valign="top">Open the email that arrives and press &ldquo;Sign in&rdquo;</td>
+                </tr>
+              </table>
+
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 24px;">
+                <tr>
+                  <td align="center" bgcolor="#00e8c8" style="border-radius:999px;padding:14px 34px;">
+                    <a href="{{ login_url }}" style="font-family:-apple-system,'Segoe UI',Helvetica,Arial,sans-serif;font-size:15px;font-weight:700;color:#08131a;text-decoration:none;display:inline-block;">
+                      Open the sign-in page
+                    </a>
+                  </td>
+                </tr>
+              </table>
+
+              <p style="margin:0 0 24px;font-size:12px;color:#9899b0;line-height:1.5;word-break:break-all;">
+                Or paste this into your browser:
+                <a href="{{ login_url }}" style="color:#00e8c8;text-decoration:underline;">{{ login_url }}</a>
+              </p>
+
+              {% if google_hint %}
+              <p style="margin:0 0 24px;font-size:14px;color:#9899b0;line-height:1.6;">
+                If {{ email }} is a Google account, you can skip those steps and press
+                &ldquo;Continue with Google&rdquo; on the same page instead.
+              </p>
+              {% endif %}
+
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                <tr>
+                  <td height="1" style="height:1px;line-height:1px;font-size:0;background-color:rgba(255,255,255,0.10);">&nbsp;</td>
+                </tr>
+              </table>
+
+              <p style="margin:20px 0 0;font-size:12px;color:#9899b0;line-height:1.6;">
+                You're receiving this because {{ inviter }} gave you access to
+                {{ workspace_name }} on WVVYReach. If you weren't expecting it, you can
+                ignore this email — nothing happens until you sign in.
+              </p>
+
+            </td>
+          </tr>
+        </table>
+
+      </td>
+    </tr>
+  </table>
+
+</body>
+</html>

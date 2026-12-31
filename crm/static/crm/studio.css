@@ -1,0 +1,220 @@
+/* WVVY Studio visual language, sourced from wvvystudio.com/index.html.
+   Loaded after page styles so the shared chrome and analytics agree.
+   Legacy cyan token names remain aliases for existing templates. */
+:root {
+  color-scheme: light;
+  --ink: #151515;
+  --acid: #e6ff27;
+  --bg-page: #f1f1f1;
+  --bg-base: #f6f6f6;
+  --bg-card: #fff;
+  --bg-overlay: #fff;
+  --bg-hover: #f0f0f0;
+  --bg-surface: #fff;
+  --border-subtle: #ebebeb;
+  --border-default: #dedede;
+  --border-strong: #a0a0a0;
+  --cyan: #4734f7;
+  --cyan-light: #3825dc;
+  --cyan-dim: #3825dc;
+  --cyan-glow: rgba(71,52,247,.12);
+  --cyan-ghost: #f0edff;
+  --cyan-border: #cec6ff;
+  --violet: #4734f7;
+  --violet-light: #4734f7;
+  --violet-ghost: #f0edff;
+  --violet-border: #cec6ff;
+  --amber: #895b00;
+  --amber-ghost: #fff6d5;
+  --amber-border: #e7d28c;
+  --rose: #b42345;
+  --rose-ghost: #fff0f2;
+  --rose-border: #f2bdc9;
+  --green: #267347;
+  --green-ghost: #eaf5ed;
+  --green-border: #b7d8c1;
+  --text-primary: #151515;
+  --text-secondary: #353535;
+  --text-tertiary: #454545;
+  --text-disabled: #595959;
+  --shadow-sm: 0 2px 6px rgba(21,21,21,.03);
+  --shadow-md: 0 4px 18px rgba(21,21,21,.04);
+  --shadow-lg: 0 16px 48px rgba(21,21,21,.10);
+  --shadow-inset: inset 0 0 0 transparent;
+  --shadow-cyan: 0 0 0 3px var(--cyan-ghost);
+  --d-surface: #fff;
+  --d-border: #e1e1e1;
+  --d-muted: #454545;
+  /* Shared aliases for legacy campaign and contact screen styles. */
+  --bg: var(--bg-page);
+  --surface: #fff;
+  --surface2: #f5f5f5;
+  --border: #c6c6c6;
+  --text: var(--text-primary);
+  --muted: var(--text-secondary);
+  --teal: #22613b;
+  --purple: #4734f7;
+  --orange: #95400d;
+  --red: #b42345;
+  --cd-bg: var(--bg-page);
+  --cd-surf: #fff;
+  --cd-surf2: #f5f5f5;
+  --cd-surf3: #ededed;
+  --cd-border: #c6c6c6;
+  --cd-border2: #dedede;
+  --cd-text: var(--text-primary);
+  --cd-muted: var(--text-secondary);
+  --cd-muted2: #595959;
+  --cd-cyan: #4734f7;
+  --cd-teal: #22613b;
+  --cd-purple: #4734f7;
+  --cd-orange: #95400d;
+  --cd-red: #b42345;
+  --cd-green: #22613b;
+}
+
+body {
+  font-family: 'Inter Tight', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  background: var(--bg-page);
+  color: var(--text-primary);
+  line-height: 1.5;
+  letter-spacing: -.01em;
+}
+body::before, body::after { display: none; }
+body.text-white { color: var(--text-primary); }
+::selection { background: var(--acid); color: var(--ink); }
+h1, h2, h3, h4 { color: var(--text-primary); }
+h1 { letter-spacing: -.045em; }
+button, input, select, textarea { accent-color: var(--violet); }
+
+.wvvy-nav {
+  background: rgba(255,255,255,.96);
+  border-bottom: 1px solid var(--border-default);
+  backdrop-filter: blur(12px);
+}
+.wvvy-menu-toggle, .wvvy-drawer-close {
+  color: var(--ink);
+  border-color: var(--border-default);
+  border-radius: 50%;
+}
+.wvvy-menu-toggle:hover, .wvvy-drawer-close:hover {
+  background: var(--acid);
+  border-color: var(--ink);
+}
+.wvvy-nav-drawer { background: #fff; box-shadow: var(--shadow-lg); }
+.wvvy-drawer-link:hover, .wvvy-drawer-link[aria-current="page"] {
+  background: var(--acid);
+  color: var(--ink);
+}
+.wvvy-logo-wvvy, .wvvy-logo-reach { color: var(--ink); text-shadow: none; }
+.wvvy-logo-reach { font-weight: 400; }
+.wvvy-workspace-pill {
+  background: var(--acid);
+  color: var(--ink);
+  border-color: transparent;
+  padding: .35rem .8rem;
+  letter-spacing: 0;
+}
+
+.wvvy-card, .wvvy-stat-card, .wvvy-modal-panel {
+  background: #fff;
+  border: 1px solid var(--border-default);
+  border-radius: 8px;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+.wvvy-card:hover, .wvvy-stat-card:hover {
+  border-color: var(--border-strong);
+  box-shadow: none;
+  transform: none;
+}
+.wvvy-card-accent::before, .wvvy-modal-panel::before {
+  background: var(--acid);
+  height: 3px;
+  opacity: 1;
+}
+.wvvy-btn-primary, .wvvy-btn-add {
+  background: var(--ink);
+  color: #fff;
+  box-shadow: none;
+  font-family: inherit;
+  font-weight: 500;
+  text-transform: none;
+  letter-spacing: -.01em;
+  min-height: 36px;
+}
+.wvvy-btn-primary:hover, .wvvy-btn-add:hover {
+  background: var(--violet);
+  color: #fff;
+  box-shadow: none;
+}
+.wvvy-btn-ghost { font-family: inherit; color: var(--ink); min-height: 36px; }
+.wvvy-btn-ghost:hover { background: var(--acid); color: var(--ink); border-color: var(--ink); }
+.wvvy-input { font-family: inherit; border-radius: 6px; box-shadow: none; }
+.wvvy-input:focus { background: #fff; }
+.wvvy-section-label { color: var(--text-secondary); font-weight: 600; }
+.wvvy-divider { background: var(--border-default); }
+.wvvy-badge-amber { background: var(--amber-ghost); color: var(--amber); border-color: var(--amber-border); }
+.anim-glow-pulse { animation: none; }
+.wvvy-drawer-count { color: #fff; }
+.dash-acc { border-radius: 8px; }
+.dash-acc-sub { font-family: inherit; font-size: 13px; letter-spacing: 0; }
+.range-btn.active { background: var(--acid); color: var(--ink); }
+.range-btn:hover { color: var(--violet); }
+
+/* Older pages use Tailwind's dark-theme text utilities. Keep their hierarchy
+   legible on white while retaining white text on solid action buttons. */
+body .text-white, body .text-gray-100, body .text-gray-200,
+body .text-slate-100, body .text-slate-200 { color: var(--text-primary); }
+body .text-gray-300, body .text-gray-400, body .text-slate-300,
+body .text-slate-400 { color: var(--text-secondary); }
+body .text-gray-500, body .text-slate-500 { color: var(--text-tertiary); }
+body .text-red-400, body .text-rose-400 { color: var(--rose); }
+body .text-green-400, body .text-emerald-400 { color: var(--green); }
+body .text-amber-400, body .text-yellow-400 { color: var(--amber); }
+body .text-cyan-400, body .text-teal-400, body .text-violet-400 { color: var(--violet); }
+body .wvvy-btn-primary, body .wvvy-btn-add { color: #fff; }
+
+/* Authentication uses the same editorial treatment as the Studio site. */
+body:has(.login-wrap) { background: #f1e7e2; overflow: auto; }
+.blurred-bg, .bg-overlay { display: none; }
+.login-wrap { position: relative; min-height: 100svh; }
+.login-card { max-width: 400px; background: #fff; border-radius: 8px; box-shadow: var(--shadow-lg); }
+.login-card-accent { background: var(--acid); height: 5px; opacity: 1; }
+.login-logo { font-size: 2rem; letter-spacing: -.055em; }
+.login-logo .accent { color: var(--ink); text-shadow: none; }
+.login-subtitle { letter-spacing: 0; font-size: .9375rem; }
+.field { background: #f6f6f6; border-radius: 6px; }
+.sso-btn, .link-btn, .primary-btn { font-family: inherit; border-radius: 999px; font-weight: 500; }
+.sso-btn.google { border: 1px solid var(--border-default); }
+.link-btn, .primary-btn { background: var(--ink); color: #fff; border: 1px solid var(--ink); }
+.link-btn:hover, .primary-btn:hover { background: var(--violet); color: #fff; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}
+
+/* Form boundaries and placeholders must stay visible on light surfaces. */
+.wvvy-input, .wvvy-filter-select, .field { border-color: #808080; }
+.wvvy-input::placeholder, .field::placeholder { color: #595959; opacity: 1; }
+.wvvy-btn-ghost { border-color: #808080; }
+
+/* Campaign management inherited a separate dark palette before Studio. */
+.cmp-title, .cd-title, .pv-title { color: #151515; font-size: 30px; font-weight: 600; }
+.cmp-wrap, .cd-wrap, .pv-wrap { color: #151515; }
+.cmp-table { background: #fff; }
+.cmp-table-scroll { overflow-x: auto; border: 1px solid #c6c6c6; border-radius: 8px; }
+.cmp-table th { color: #353535; background: #e9e9e9; font-size: 12px; padding-top: 16px; letter-spacing: .06em; }
+.cmp-table td { color: #151515; font-size: 14px; }
+.cmp-row-name a { color: #151515; }
+.cmp-row-name a.cmp-mono { color: #353535; }
+.cmp-mono, .modal-label, .var-field-label, .var-seq-item>span, .var-seq-hint { color: #353535; }
+.cmp-badge, .cd-status-badge, .pv-badge { font-weight: 500; font-size: 12px; letter-spacing: .04em; }
+.cmp-btn, .modal-cancel, .modal-save { border-color: #808080; font-size: 13px; }
+.modal-box { background: #fff; color: #151515; border-color: #808080; max-width: calc(100vw - 32px); }
+.modal-input, .cmp-input, .aw-input, .var-subject-input, .var-body-textarea, .var-seq-input {
+  background: #fff; color: #151515; border-color: #808080;
+}
+.modal-input::placeholder { color: #595959; opacity: 1; }
+.aw-slider { background: #808080; }
+.aw-toggle input:checked + .aw-slider { background: #4734f7; }

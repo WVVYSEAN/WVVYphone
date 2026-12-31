@@ -1,0 +1,3 @@
+﻿{% extends 'crm/base.html' %}
+{% block title %}Social scans{% endblock %}
+{% block content %}<main class="cole-page"><h1>Recent social scans</h1><p>Start a scan from a list, company, or contact. Nothing runs automatically.</p>{% for scan in scans %}<section class="cole-card" style="margin-top:12px"><a href="{% url 'social_scan' scan.pk %}">{{ scan.created_at }} — {{ scan.status }} — {{ scan.targets|length }} target{{ scan.targets|length|pluralize }}</a></section>{% empty %}<p>No scans yet.</p>{% endfor %}</main>{% endblock %}

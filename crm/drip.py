@@ -49,43 +49,11 @@ def _log_activity(contact, summary, notes=''):
         date=date.today(),
         summary=summary,
         notes=notes,
-        logged_by='WVVYphone (Drip)',
+        logged_by='MegaReach (Drip)',
     )
 
 
 # ── AI generation ──────────────────────────────────────────────────────────────
-
-def _build_contact_history_block(contact):
-    """Return a formatted string of notes + recent touchpoints, or '' if nothing to show."""
-    from .models import TouchPoint
-    from django.contrib.contenttypes.models import ContentType
-
-    parts = []
-
-    if contact.notes and contact.notes.strip():
-        parts.append(f'Notes: {contact.notes.strip()}')
-
-    ct = ContentType.objects.get_for_model(contact.__class__)
-    touchpoints = (
-        TouchPoint.objects
-        .filter(content_type=ct, object_id=contact.pk)
-        .order_by('-date', '-created_at')[:8]
-    )
-    if touchpoints:
-        tp_lines = []
-        for tp in touchpoints:
-            label = tp.get_touchpoint_type_display()
-            date_str = str(tp.date) if tp.date else '?'
-            outcome_str = f' | Outcome: {tp.outcome}' if tp.outcome else ''
-            summary_str = f' | "{tp.summary.strip()}"' if tp.summary and tp.summary.strip() else ''
-            notes_str   = f' — {tp.notes.strip()}' if tp.notes and tp.notes.strip() else ''
-            tp_lines.append(f'- {date_str} | {label}{outcome_str}{summary_str}{notes_str}')
-        parts.append('Recent interactions:\n' + '\n'.join(tp_lines))
-
-    if not parts:
-        return ''
-    return '\n\n## Contact History\n' + '\n\n'.join(parts)
-
 
 def _build_prompts(contact, sequence_number, cfg, workspace, sender_name, sender_first,
                    booking_url, few_shot_examples):
@@ -105,8 +73,6 @@ def _build_prompts(contact, sequence_number, cfg, workspace, sender_name, sender
     if contact.location:
         context_parts.append(f'Location: {contact.location}')
     context_block = '\n'.join(context_parts) if context_parts else 'No additional context.'
-
-    contact_history_block = _build_contact_history_block(contact)
 
     # Initial email template as the style anchor
     initial_email_block = ''
@@ -151,8 +117,7 @@ def _build_prompts(contact, sequence_number, cfg, workspace, sender_name, sender
         f"- Do not start with 'I'\n\n"
         f"## Recipient\n"
         f"Name: {contact.name}\n"
-        f"{context_block}"
-        f"{contact_history_block}\n\n"
+        f"{context_block}\n\n"
         f"## Email Details\n"
         f"This is follow-up email #{sequence_number}.\n"
         f"{f'Calendar link: {booking_url}' if booking_url else 'No calendar link configured — ask them to share their availability instead.'}\n"
@@ -186,7 +151,7 @@ def _generate_drip_email(contact, sequence_number, cfg, workspace):
 
     # Sender identity
     owner_profile = UserProfile.get_for_user(workspace.owner)
-    from_addr = cfg.resend_from_email or owner_profile.from_email or ''
+    from_addr = cfg.from_email or owner_profile.from_email or ''
 
     import re as _re
     name_match  = _re.match(r'^([^<]+)<', from_addr)
@@ -440,9 +405,9 @@ def send_drip_email(drip_email):
     Send a DripEmail via Resend and update all tracking state.
     Raises RuntimeError on send failure.
     """
-    import resend as resend_sdk
     from django.utils import timezone
     from .models import HeatSettings, EmailThread, UserProfile
+    from .services.resend import send as _resend_send
 
     contact   = drip_email.contact
     workspace = contact.workspace
@@ -452,16 +417,16 @@ def send_drip_email(drip_email):
         raise RuntimeError('No Resend API key configured')
     if not contact.email:
         raise RuntimeError(f'Contact {contact.pk} has no email address')
+    if contact.unsubscribed:
+        raise RuntimeError(f'Contact {contact.pk} unsubscribed — send refused')
 
     owner_profile = UserProfile.get_for_user(workspace.owner)
-    from_addr = cfg.resend_from_email or owner_profile.from_email or 'noreply@wvvy.pro'
+    from_addr = cfg.from_email or owner_profile.from_email or 'noreply@wvvy.pro'
 
     new_message_id = f'<{uuid.uuid4()}@wvvy.pro>'
 
     reply_domain = cfg.reply_to_domain or INBOUND_DOMAIN
     reply_to_tag = f'reply+{contact.pk}@{reply_domain}' if reply_domain else from_addr
-
-    resend_sdk.api_key = cfg.resend_api_key
 
     import base64 as _b64
     from .models import OutreachAttachment
@@ -472,19 +437,21 @@ def send_drip_email(drip_email):
         for a in att_qs
     ]
 
-    drip_payload = {
-        'from':     from_addr,
-        'to':       [contact.email],
-        'subject':  drip_email.subject,
-        'text':     drip_email.body,
-        'reply_to': reply_to_tag,
-        'headers':  {'Message-ID': new_message_id},
-    }
-    if attachments:
-        drip_payload['attachments'] = attachments
-
     try:
-        resend_sdk.Emails.send(drip_payload)
+        # Lazy import to avoid circular: views imports drip.py at module load.
+        from .views import _email_body_to_html
+        from .unsubscribe import unsubscribe_headers as _unsub_headers
+        _resend_send(
+            cfg.resend_api_key,
+            from_addr=from_addr,
+            to=[contact.email],
+            subject=drip_email.subject,
+            html=_email_body_to_html(drip_email.body),
+            text=drip_email.body,
+            reply_to=reply_to_tag,
+            headers={'Message-ID': new_message_id, **_unsub_headers(contact)},
+            attachments=attachments or None,
+        )
     except Exception as e:
         raise RuntimeError(f'Resend error: {e}') from e
 
@@ -580,11 +547,23 @@ def run_drip_cycle(workspace):
     """
     from datetime import timedelta
     from django.utils import timezone
+    from . import warming
     from .models import Contact, HeatSettings, DripEmail
 
     cfg = HeatSettings.get_for_workspace(workspace)
     if not cfg.resend_api_key:
         log.info('Drip cycle skipped — no Resend API key for workspace %s', workspace.pk)
+        return
+
+    # A drip email leaves the same domain as a campaign email and costs the same
+    # reputation, so while a warming ramp is running it comes out of the same daily
+    # budget. None means no ramp is running and drip is ungoverned, as it has always
+    # been. Checked before generating rather than before sending because generation
+    # is an AI call, and there is no point paying for an email that cannot go out.
+    budget = warming.budget_remaining(workspace)
+    if budget is not None and budget <= 0:
+        log.info('Drip cycle skipped — daily warming budget spent for workspace %s',
+                 workspace.pk)
         return
 
     now = timezone.now()
@@ -600,6 +579,11 @@ def run_drip_cycle(workspace):
     queued_count = 0
 
     for contact in candidates:
+        if budget is not None and budget <= 0:
+            log.info('Drip cycle stopping early — warming budget spent for workspace %s',
+                     workspace.pk)
+            break
+
         if contact.drip_followups_sent >= cfg.drip_max_followups:
             contact.drip_sequence_stopped = True
             contact.save(update_fields=['drip_sequence_stopped'])
@@ -639,12 +623,15 @@ def run_drip_cycle(workspace):
         _create_training_record(workspace, contact, drip, result)
 
         if cfg.ai_review_mode:
+            # Queued, not sent — nothing has left the domain, so nothing is spent.
             _log_activity(contact, f'Drip email #{seq} queued for review')
             queued_count += 1
         else:
             try:
                 send_drip_email(drip)
                 sent_count += 1
+                if budget is not None:
+                    budget -= 1
             except Exception as exc:
                 log.warning('Drip send failed for contact %s: %s', contact.pk, exc)
 

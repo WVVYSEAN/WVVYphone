@@ -1,0 +1,156 @@
+{% extends 'crm/base.html' %}
+
+{% block title %}{{ contact_list.name }} — Lists — WVVYReach{% endblock %}
+
+{% block content %}
+<style>
+  .list-detail-layout { display:grid; grid-template-columns:minmax(0,1fr) 20rem; gap:1.5rem; }
+  .list-detail-sidebar { position:sticky; top:5rem; align-self:start; }
+  .list-detail-label { color:var(--text-tertiary);font-size:.6875rem;font-weight:700;text-transform:uppercase;letter-spacing:.08em; }
+  .list-detail-value { color:var(--text-primary);font-size:.875rem;margin-top:.25rem; }
+  @media (max-width: 900px) {
+    .list-detail-layout { grid-template-columns:1fr; }
+    .list-detail-sidebar { position:static; }
+  }
+</style>
+<main class="max-w-7xl mx-auto px-4 sm:px-6 py-8">
+<section class="cole-card" style="margin-bottom:16px"><form method="post" action="{% url 'social_start' %}">{% csrf_token %}<input type="hidden" name="kind" value="list"><input type="hidden" name="pk" value="{{ contact_list.pk }}"><button class="cole-outline">Find Socials for every company</button><p class="cole-meta">Scan public company websites for LinkedIn, Instagram and Facebook. Review suggestions before saving.</p><a href="{% url 'social_history' %}">View recent social scans</a></form></section>
+
+  <a href="{% url 'contact_lists' %}" class="text-xs" style="color:var(--text-tertiary);text-decoration:none">← Lists</a>
+  <div class="flex items-end justify-between gap-4 mt-3 mb-6">
+    <div>
+      <h1 class="text-2xl font-bold" style="color:var(--text-primary)">{{ contact_list.name }}</h1>
+      <p class="text-sm mt-1" style="color:var(--text-tertiary)">{{ contact_count }} contact{{ contact_count|pluralize }}</p>
+    </div>
+  </div>
+
+  <div class="list-detail-layout">
+    <section class="wvvy-card overflow-hidden" aria-label="Contacts in {{ contact_list.name }}">
+      {% if contacts %}
+      <div class="overflow-x-auto">
+        <table class="w-full text-sm">
+          <thead>
+            <tr class="text-left" style="border-bottom:1px solid var(--border-subtle)">
+              <th class="px-5 py-3 text-xs uppercase tracking-wide" style="color:var(--text-tertiary)">Name</th>
+              <th class="px-5 py-3 text-xs uppercase tracking-wide" style="color:var(--text-tertiary)">Email</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y" style="border-color:var(--border-subtle)">
+            {% for contact in contacts %}
+            <tr class="wvvy-tr-hover">
+              <td class="px-5 py-3 font-medium"><a href="{% url 'contact_detail' contact.pk %}" style="color:var(--text-primary);text-decoration:none">{{ contact.name }}</a></td>
+              <td class="px-5 py-3" style="color:var(--text-secondary)">{{ contact.email|default:'—' }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% if page_obj.has_other_pages %}
+      <nav class="px-5 py-4 flex items-center justify-between text-sm" style="border-top:1px solid var(--border-subtle)" aria-label="List contacts pages">
+        <span style="color:var(--text-tertiary)">Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+        <div class="flex gap-2">
+          {% if page_obj.has_previous %}<a class="wvvy-btn-secondary" href="?page={{ page_obj.previous_page_number }}">Previous</a>{% endif %}
+          {% if page_obj.has_next %}<a class="wvvy-btn-secondary" href="?page={{ page_obj.next_page_number }}">Next</a>{% endif %}
+        </div>
+      </nav>
+      {% endif %}
+      {% else %}
+      <div class="px-6 py-16 text-center"><p class="text-sm" style="color:var(--text-tertiary)">No contacts in this list yet.</p></div>
+      {% endif %}
+    </section>
+
+    <aside class="list-detail-sidebar space-y-4">
+      <section class="wvvy-card p-5">
+        <h2 class="font-bold mb-4" style="color:var(--text-primary)">List details</h2>
+        <div class="space-y-4">
+          <div><p class="list-detail-label">Created</p><p class="list-detail-value">{{ contact_list.created_at|date:'M j, Y' }}</p></div>
+          <div><p class="list-detail-label">Created by</p><p class="list-detail-value">{% if contact_list.created_by %}{{ contact_list.created_by.get_full_name|default:contact_list.created_by.email }}{% else %}Unknown{% endif %}</p></div>
+          <div><p class="list-detail-label">Contacts</p><p class="list-detail-value">{{ contact_count }}</p></div>
+        </div>
+      </section>
+
+      <section class="wvvy-card p-5">
+        <h2 class="font-bold mb-1" style="color:var(--text-primary)">Add list to campaign</h2>
+        <p class="text-xs mb-4" style="color:var(--text-tertiary)">Eligible contacts are queued in the Hopper. Nothing sends from this page.</p>
+        {% if campaigns %}
+        <label for="list-campaign-select" class="list-detail-label">Campaign</label>
+        <select id="list-campaign-select" class="w-full mt-1 mb-3 text-sm border rounded-lg px-3 py-2 bg-transparent" style="border-color:var(--border-default);color:var(--text-primary)">
+          <option value="">Choose a campaign</option>
+          {% for campaign in campaigns %}<option value="{{ campaign.pk }}"{% if not campaign.sendable %} disabled{% endif %}>{{ campaign.name }}{% if not campaign.sendable %} — no active emails yet{% endif %}</option>{% endfor %}
+        </select>
+        <div class="grid grid-cols-2 gap-2 mb-3">
+          <label class="wvvy-card p-2 text-xs cursor-pointer"><input type="radio" name="list-queue-position" value="front" checked> Front</label>
+          <label class="wvvy-card p-2 text-xs cursor-pointer"><input type="radio" name="list-queue-position" value="back"> Back</label>
+        </div>
+        <button id="list-enroll-button" type="button" class="wvvy-btn-primary w-full justify-center" onclick="enrollList()">Add to campaign</button>
+        <p id="list-enroll-status" class="text-xs mt-3" style="color:var(--text-tertiary)"></p>
+        {% else %}
+        <p class="text-xs" style="color:var(--text-tertiary)">No active campaigns yet.</p>
+        {% endif %}
+      </section>
+
+      <section class="wvvy-card p-5">
+        <h2 class="font-bold mb-4" style="color:var(--text-primary)">Campaign history</h2>
+        <div id="list-campaign-history" class="space-y-3">
+          {% for enrollment in campaign_history %}
+          <div style="border-bottom:1px solid var(--border-subtle);padding-bottom:.75rem">
+            <p class="text-sm font-semibold" style="color:var(--text-primary)">{{ enrollment.campaign.name }}</p>
+            <p class="text-xs mt-1" style="color:var(--text-tertiary)">{{ enrollment.created_at|date:'M j, Y' }} · {{ enrollment.get_queue_position_display }}</p>
+            <p class="text-xs mt-1" style="color:var(--text-secondary)">{{ enrollment.queued_count }} queued · {{ enrollment.skipped_count }} skipped</p>
+          </div>
+          {% empty %}
+          <p id="list-campaign-history-empty" class="text-xs" style="color:var(--text-tertiary)">This list has not been added to a campaign yet.</p>
+          {% endfor %}
+        </div>
+      </section>
+    </aside>
+  </div>
+</main>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+async function enrollList() {
+  const select = document.getElementById('list-campaign-select');
+  const button = document.getElementById('list-enroll-button');
+  const status = document.getElementById('list-enroll-status');
+  if (!select || !select.value) { status.textContent = 'Choose a campaign first.'; return; }
+  const position = document.querySelector('input[name="list-queue-position"]:checked')?.value || 'back';
+  const campaignName = select.options[select.selectedIndex].text;
+  const queueLabel = position === 'front' ? 'front' : 'back';
+  if (!window.confirm(`Queue eligible contacts from this list for ${campaignName} at the ${queueLabel} of the Hopper? Nothing will send immediately.`)) return;
+  button.disabled = true;
+  button.textContent = 'Queuing…';
+  try {
+    const response = await fetch('/api/contact-lists/{{ contact_list.pk }}/enroll-campaign/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrf() },
+      body: JSON.stringify({ campaign_id: Number(select.value), position }),
+    });
+    const data = await response.json();
+    if (!response.ok) { status.textContent = data.error || 'Could not add this list.'; return; }
+    status.textContent = `${data.queued} queued · ${data.skipped} skipped`;
+    status.style.color = 'var(--cyan)';
+    document.getElementById('list-campaign-history-empty')?.remove();
+    const row = document.createElement('div');
+    row.style.cssText = 'border-bottom:1px solid var(--border-subtle);padding-bottom:.75rem';
+    const name = document.createElement('p');
+    name.className = 'text-sm font-semibold';
+    name.style.color = 'var(--text-primary)';
+    name.textContent = data.campaign.name;
+    const counts = document.createElement('p');
+    counts.className = 'text-xs mt-1';
+    counts.style.color = 'var(--text-secondary)';
+    counts.textContent = `${data.queued} queued · ${data.skipped} skipped`;
+    row.append(name, counts);
+    document.getElementById('list-campaign-history').prepend(row);
+    showToast(`${data.queued} contacts queued for ${data.campaign.name}`);
+  } catch (_) {
+    status.textContent = 'Could not add this list.';
+  } finally {
+    button.disabled = false;
+    button.textContent = 'Add to campaign';
+  }
+}
+</script>
+{% endblock %}

@@ -1,0 +1,948 @@
+{% extends "crm/base.html" %}
+
+{% block title %}PE Intelligence — WVVYReach{% endblock %}
+
+{% block extra_head %}
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  .pe-mono { font-family: 'IBM Plex Mono', monospace; }
+  .pe-sans { font-family: 'IBM Plex Sans', sans-serif; }
+
+  /* Tab bar */
+  .pe-tab { display: flex; align-items: center; gap: 0.4rem; padding: 0.6rem 1rem; font-size: 0.8rem;
+    font-family: 'IBM Plex Mono', monospace; color: var(--text-secondary); border-bottom: 2px solid transparent;
+    background: none; border-top: none; border-left: none; border-right: none; cursor: pointer;
+    transition: color 0.15s, border-color 0.15s; white-space: nowrap; }
+  .pe-tab:hover { color: var(--text-primary); }
+  .pe-tab.active { color: var(--cyan); border-bottom-color: var(--cyan);
+    text-shadow: 0 0 8px rgba(0,229,200,0.4); }
+
+  /* Cards */
+  .pe-card { background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: 6px; padding: 1.25rem; }
+  .pe-card-hover:hover { border-color: var(--border-default); }
+
+  /* Score bar */
+  .pe-bar-track { height: 3px; border-radius: 2px; background: rgba(255,255,255,0.06); overflow: hidden; }
+  .pe-bar-fill  { height: 100%; border-radius: 2px; transition: width 0.4s ease; }
+
+  /* Inputs */
+  .pe-input { width: 100%; background: rgba(20,20,36,0.85); border: 1px solid var(--border-default);
+    border-radius: 4px; padding: 0.45rem 0.75rem; color: var(--text-primary); font-size: 0.875rem;
+    font-family: inherit; outline: none; }
+  .pe-input:focus { border-color: var(--cyan-border); box-shadow: 0 0 0 2px var(--cyan-ghost); }
+  .pe-input::placeholder { color: var(--text-tertiary); }
+  select.pe-input option { background: #1a1a2e; }
+
+  /* Buttons */
+  .pe-btn { display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.45rem 1rem;
+    font-size: 0.8125rem; font-family: 'IBM Plex Mono', monospace; border-radius: 3px;
+    border: none; cursor: pointer; transition: opacity 0.15s; }
+  .pe-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .pe-btn-primary { background: var(--cyan); color: #0d0d1a; font-weight: 600; }
+  .pe-btn-primary:hover:not(:disabled) { opacity: 0.88; }
+  .pe-btn-outline { background: transparent; border: 1px solid var(--border-default); color: var(--text-secondary); }
+  .pe-btn-outline:hover:not(:disabled) { border-color: var(--cyan-border); color: var(--cyan); }
+
+  /* Chat bubbles */
+  .chat-bubble-user { background: rgba(0,229,200,0.08); border: 1px solid var(--cyan-border); border-radius: 4px; padding: 0.75rem 1rem; max-width: 85%; align-self: flex-end; }
+  .chat-bubble-ai   { background: rgba(255,255,255,0.03); border: 1px solid var(--border-subtle); border-radius: 4px; padding: 0.75rem 1rem; max-width: 85%; align-self: flex-start; }
+
+  /* Overline label */
+  .pe-label { font-family: 'IBM Plex Mono', monospace; font-size: 0.68rem; letter-spacing: 0.12em;
+    text-transform: uppercase; color: var(--cyan); }
+
+  /* Signal type pill */
+  .sig-pill { display: inline-flex; align-items: center; padding: 0.15rem 0.5rem; border-radius: 2px;
+    font-size: 0.65rem; font-family: 'IBM Plex Mono', monospace; font-weight: 500; }
+
+  /* Table */
+  .pe-table { width: 100%; border-collapse: collapse; }
+  .pe-table th, .pe-table td { padding: 0.75rem 1rem; text-align: left; border-bottom: 1px solid var(--border-subtle); font-size: 0.8125rem; }
+  .pe-table th { font-family: 'IBM Plex Mono', monospace; font-size: 0.65rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-tertiary); }
+
+  /* Spinner */
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .spinner { width: 20px; height: 20px; border: 2px solid var(--border-default); border-top-color: var(--cyan); border-radius: 50%; animation: spin 0.7s linear infinite; }
+
+  /* Pulse badge */
+  @keyframes pe-pulse { 0%,100%{opacity:1} 50%{opacity:0.5} }
+  .pe-live-badge { animation: pe-pulse 2s infinite; }
+
+  /* Match expand */
+  .match-detail { overflow: hidden; max-height: 0; transition: max-height 0.3s ease; }
+  .match-detail.open { max-height: 800px; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="flex flex-col" style="min-height:calc(100vh - 56px)">
+
+  <!-- ── Header ── -->
+  <div style="background:var(--bg-card); border-bottom:1px solid var(--border-subtle); padding:0.75rem 1.5rem; display:flex; align-items:center; gap:1rem;">
+    <div style="width:32px;height:32px;border-radius:3px;background:linear-gradient(135deg,var(--cyan) 0%,var(--cyan-dim) 100%);display:flex;align-items:center;justify-content:center;box-shadow:var(--shadow-cyan);flex-shrink:0;">
+      <span class="pe-mono" style="color:#0d0d1a;font-weight:700;font-size:0.7rem;">PE</span>
+    </div>
+    <div>
+      <div style="font-size:0.9rem;font-weight:600;color:var(--text-primary);">PE Intelligence</div>
+      <div style="font-size:0.75rem;color:var(--text-tertiary);">Admin Testing Dashboard</div>
+    </div>
+    <div style="flex:1"></div>
+    <div id="header-stats" class="hidden" style="display:none;gap:1.5rem;align-items:center;">
+      <div style="text-align:right;">
+        <div style="font-size:0.7rem;color:var(--text-tertiary);">Firms</div>
+        <div id="stat-firms" class="pe-mono" style="font-size:0.8rem;color:var(--cyan);font-weight:600;"></div>
+      </div>
+      <div style="width:1px;height:24px;background:var(--border-subtle);"></div>
+      <div style="text-align:right;">
+        <div style="font-size:0.7rem;color:var(--text-tertiary);">Signals</div>
+        <div id="stat-signals" class="pe-mono" style="font-size:0.8rem;color:var(--cyan);font-weight:600;"></div>
+      </div>
+      <span class="pe-live-badge" style="font-size:0.6rem;font-family:'IBM Plex Mono',monospace;background:rgba(52,211,153,0.1);color:var(--green);border:1px solid rgba(52,211,153,0.3);border-radius:2px;padding:0.1rem 0.4rem;">LIVE</span>
+    </div>
+    <div id="header-spinner" class="spinner" style="width:16px;height:16px;"></div>
+    <div id="header-error" class="hidden" style="font-size:0.75rem;color:var(--rose);"></div>
+  </div>
+
+  <!-- ── Tabs ── -->
+  <div style="background:var(--bg-card);border-bottom:1px solid var(--border-subtle);padding:0 1rem;display:flex;overflow-x:auto;">
+    <button class="pe-tab active" onclick="switchTab(0)" id="tab-0">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
+      Match
+    </button>
+    <button class="pe-tab" onclick="switchTab(1)" id="tab-1">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+      Chat
+    </button>
+    <button class="pe-tab" onclick="switchTab(2)" id="tab-2">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+      Active Firms
+    </button>
+    <button class="pe-tab" onclick="switchTab(3)" id="tab-3">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+      Signals
+    </button>
+    <button class="pe-tab" onclick="switchTab(4)" id="tab-4">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+      API Keys
+    </button>
+  </div>
+
+  <!-- ── Tab Panels ── -->
+  <div style="flex:1;overflow:auto;padding:1.5rem;max-width:1400px;width:100%;margin:0 auto;">
+
+    <!-- ══ MATCH TAB ══ -->
+    <div id="panel-0">
+      <div style="display:grid;grid-template-columns:minmax(280px,340px) 1fr;gap:1.5rem;align-items:start;" class="match-grid">
+
+        <!-- Left column: form + recent searches -->
+        <div style="display:flex;flex-direction:column;gap:1rem;">
+
+        <!-- Form -->
+        <div class="pe-card">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:1rem;">
+            <span class="pe-label">Company Profile</span>
+            <button onclick="loadMatchExample()" class="pe-btn pe-btn-outline" style="font-size:0.7rem;padding:0.25rem 0.6rem;">Load example</button>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:0.75rem;">
+            <div>
+              <label style="font-size:0.75rem;color:var(--text-tertiary);display:block;margin-bottom:0.25rem;">Industry *</label>
+              <input id="m-industry" class="pe-input" placeholder="e.g. HVAC services, healthcare staffing">
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.75rem;">
+              <div>
+                <label style="font-size:0.75rem;color:var(--text-tertiary);display:block;margin-bottom:0.25rem;">Revenue</label>
+                <input id="m-revenue" class="pe-input" placeholder="$8M">
+              </div>
+              <div>
+                <label style="font-size:0.75rem;color:var(--text-tertiary);display:block;margin-bottom:0.25rem;">EBITDA</label>
+                <input id="m-ebitda" class="pe-input" placeholder="$1.2M">
+              </div>
+            </div>
+            <div>
+              <label style="font-size:0.75rem;color:var(--text-tertiary);display:block;margin-bottom:0.25rem;">Location</label>
+              <input id="m-location" class="pe-input" placeholder="e.g. Dallas, Texas">
+            </div>
+            <div>
+              <label style="font-size:0.75rem;color:var(--text-tertiary);display:block;margin-bottom:0.25rem;">Deal Type</label>
+              <select id="m-deal-type" class="pe-input">
+                <option value="">Not specified</option>
+                <option>Buyout</option>
+                <option>Recapitalization</option>
+                <option>Growth Equity</option>
+                <option>Minority Investment</option>
+                <option>Acquisition</option>
+              </select>
+            </div>
+            <div>
+              <label style="font-size:0.75rem;color:var(--text-tertiary);display:block;margin-bottom:0.25rem;">Company Description</label>
+              <textarea id="m-desc" class="pe-input" rows="3" style="resize:vertical;" placeholder="Briefly describe the business, history, and key strengths..."></textarea>
+            </div>
+            <div>
+              <label style="font-size:0.75rem;color:var(--text-tertiary);display:block;margin-bottom:0.25rem;">Additional Context</label>
+              <textarea id="m-context" class="pe-input" rows="2" style="resize:vertical;" placeholder="Seller goals, timing, deal structure preferences..."></textarea>
+            </div>
+            <button id="match-btn" onclick="runMatch()" class="pe-btn pe-btn-primary" style="width:100%;justify-content:center;margin-top:0.25rem;">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
+              Find PE Matches
+            </button>
+          </div>
+        </div>
+
+        <!-- Recent Searches -->
+        <div id="recent-searches-card" class="pe-card" style="display:none;">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:0.75rem;">
+            <span class="pe-label">Recent Searches</span>
+            <button onclick="clearSearchHistory()" class="pe-btn pe-btn-outline" style="font-size:0.7rem;padding:0.2rem 0.5rem;color:var(--text-tertiary);">Clear</button>
+          </div>
+          <div id="recent-searches-list" style="display:flex;flex-direction:column;gap:0.35rem;"></div>
+        </div>
+
+        </div><!-- end left column -->
+
+        <!-- Results -->
+        <div id="match-results">
+          <div style="text-align:center;padding:3rem 1rem;border:1px dashed rgba(0,229,200,0.15);border-radius:6px;">
+            <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="var(--text-tertiary)" stroke-width="1.5" style="margin:0 auto 0.75rem;"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
+            <p style="font-size:0.875rem;color:var(--text-secondary);">Fill in the company profile and click Find PE Matches.</p>
+            <p style="font-size:0.75rem;color:var(--text-tertiary);margin-top:0.35rem;">Claude will rank PE firms by thesis alignment + current deal activity.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ══ CHAT TAB ══ -->
+    <div id="panel-1" class="hidden" style="max-width:800px;margin:0 auto;height:calc(100vh - 200px);display:flex;flex-direction:column;gap:0.75rem;">
+      <div id="chat-messages" class="pe-card" style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:0.75rem;padding:1rem;">
+        <div id="chat-starters" style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1rem;">
+          <div style="text-align:center;">
+            <div class="pe-label" style="margin-bottom:0.4rem;">PE Intelligence Chat</div>
+            <p style="font-size:0.8rem;color:var(--text-secondary);">Ask anything about the PE market, deal activity, or specific firms.</p>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:0.5rem;width:100%;max-width:500px;">
+            <button onclick="sendChat('Which PE firms are actively buying HVAC companies in Texas right now?')" class="pe-btn pe-btn-outline" style="justify-content:flex-start;text-align:left;white-space:normal;padding:0.6rem 0.85rem;">
+              Which PE firms are actively buying HVAC companies in Texas right now?
+            </button>
+            <button onclick="sendChat('Who just closed a new fund in the last 90 days?')" class="pe-btn pe-btn-outline" style="justify-content:flex-start;text-align:left;white-space:normal;padding:0.6rem 0.85rem;">
+              Who just closed a new fund in the last 90 days?
+            </button>
+            <button onclick="sendChat('What industries are PE firms most focused on this quarter?')" class="pe-btn pe-btn-outline" style="justify-content:flex-start;text-align:left;white-space:normal;padding:0.6rem 0.85rem;">
+              What industries are PE firms most focused on this quarter?
+            </button>
+            <button onclick="sendChat('Which firms typically buy companies under $2M EBITDA?')" class="pe-btn pe-btn-outline" style="justify-content:flex-start;text-align:left;white-space:normal;padding:0.6rem 0.85rem;">
+              Which firms typically buy companies under $2M EBITDA?
+            </button>
+          </div>
+        </div>
+      </div>
+      <div class="pe-card" style="display:flex;gap:0.5rem;align-items:flex-end;padding:0.75rem;">
+        <button id="chat-clear-btn" onclick="clearChat()" class="hidden pe-btn pe-btn-outline" style="padding:0.4rem;flex-shrink:0;" title="Clear chat">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>
+        </button>
+        <textarea id="chat-input" class="pe-input" rows="1" style="flex:1;resize:none;" placeholder="Ask about PE deal activity, firms, or market trends..."
+          onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();sendChat();}"></textarea>
+        <button onclick="sendChat()" class="pe-btn pe-btn-primary" style="padding:0.45rem 0.6rem;flex-shrink:0;">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- ══ ACTIVE FIRMS TAB ══ -->
+    <div id="panel-2" class="hidden">
+      <div class="pe-card" style="margin-bottom:1rem;">
+        <div style="display:flex;align-items:center;gap:0.75rem;flex-wrap:wrap;">
+          <span class="pe-label" style="margin-right:0.25rem;">Filters</span>
+          <select id="af-state" class="pe-input" style="width:120px;">
+            <option value="">All states</option>
+            <option>TX</option><option>NY</option><option>CA</option><option>FL</option>
+            <option>IL</option><option>MA</option><option>GA</option><option>CO</option>
+            <option>WA</option><option>NC</option><option>OH</option><option>PA</option>
+          </select>
+          <input id="af-industry" class="pe-input" style="width:180px;" placeholder="Industry keyword">
+          <input id="af-min-score" class="pe-input" type="number" style="width:130px;" placeholder="Min score" value="0" min="0" max="100">
+          <button onclick="loadFirms()" class="pe-btn pe-btn-primary">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 .49-3.5"/></svg>
+            Apply
+          </button>
+          <span id="af-count" style="font-size:0.75rem;color:var(--text-tertiary);margin-left:auto;"></span>
+        </div>
+      </div>
+      <div id="firms-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:0.85rem;"></div>
+    </div>
+
+    <!-- ══ SIGNALS TAB ══ -->
+    <div id="panel-3" class="hidden" style="max-width:900px;margin:0 auto;">
+      <div class="pe-card" style="margin-bottom:1rem;">
+        <div style="display:flex;align-items:center;gap:0.75rem;flex-wrap:wrap;">
+          <span class="pe-label" style="margin-right:0.25rem;">Deal Signals Feed</span>
+          <select id="sig-type" class="pe-input" style="width:160px;">
+            <option value="">All types</option>
+            <option value="acquisition">Acquisitions</option>
+            <option value="fund_close">Fund closes</option>
+            <option value="exit">Exits</option>
+            <option value="portfolio_add">Portfolio adds</option>
+            <option value="hiring">Hiring signals</option>
+          </select>
+          <button onclick="loadSignals()" class="pe-btn pe-btn-outline">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 .49-3.5"/></svg>
+            Refresh
+          </button>
+          <span id="sig-count" style="font-size:0.75rem;color:var(--text-tertiary);margin-left:auto;"></span>
+        </div>
+      </div>
+      <div id="signals-feed"></div>
+    </div>
+
+    <!-- ══ API KEYS TAB ══ -->
+    <div id="panel-4" class="hidden" style="max-width:900px;margin:0 auto;">
+      <div class="pe-label" style="display:block;margin-bottom:1rem;">API Key Management</div>
+      <div id="keys-error" class="hidden" style="margin-bottom:0.75rem;padding:0.6rem 0.85rem;background:rgba(251,113,133,0.08);border:1px solid rgba(251,113,133,0.25);border-radius:4px;font-size:0.8rem;color:var(--rose);"></div>
+      <div class="pe-card" style="margin-bottom:1rem;">
+        <p style="font-size:0.8rem;color:var(--text-secondary);margin-bottom:0.75rem;">Each application or integration should have its own API key so you can track usage and revoke access independently.</p>
+        <div style="display:flex;gap:0.75rem;">
+          <input id="new-key-name" class="pe-input" style="flex:1;" placeholder="e.g. WVVY Production, Kinsman Internal"
+            onkeydown="if(event.key==='Enter')createKey()">
+          <button onclick="createKey()" class="pe-btn pe-btn-primary" id="create-key-btn">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            Create Key
+          </button>
+        </div>
+      </div>
+      <div class="pe-card" style="padding:0;overflow:hidden;">
+        <div id="keys-body" style="padding:2rem;text-align:center;color:var(--text-tertiary);font-size:0.85rem;">Loading...</div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<!-- ── New Key Dialog ── -->
+<div id="new-key-dialog" style="display:none;position:fixed;inset:0;z-index:100;align-items:center;justify-content:center;background:rgba(0,0,0,0.75);backdrop-filter:blur(4px);">
+  <div class="pe-card" style="width:100%;max-width:480px;position:relative;">
+    <h3 style="font-size:0.95rem;font-weight:600;margin-bottom:0.75rem;color:var(--text-primary);">API Key Created</h3>
+    <div style="padding:0.6rem 0.85rem;background:rgba(251,191,36,0.08);border:1px solid rgba(251,191,36,0.25);border-radius:4px;font-size:0.8rem;color:var(--amber);margin-bottom:0.75rem;">
+      Copy this key now — it will not be shown again.
+    </div>
+    <div style="display:flex;align-items:center;gap:0.75rem;padding:0.75rem;background:rgba(0,229,200,0.04);border:1px solid var(--cyan-border);border-radius:4px;">
+      <code id="new-key-value" class="pe-mono" style="font-size:0.8rem;color:var(--cyan);flex:1;word-break:break-all;"></code>
+      <button onclick="copyNewKey()" class="pe-btn pe-btn-outline" style="padding:0.3rem 0.5rem;flex-shrink:0;" title="Copy">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+      </button>
+    </div>
+    <div id="copy-confirm" class="hidden" style="font-size:0.75rem;color:var(--green);margin-top:0.35rem;">Copied!</div>
+    <div style="margin-top:1rem;display:flex;justify-content:flex-end;">
+      <button onclick="closeKeyDialog()" class="pe-btn pe-btn-primary">Done</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const PE_API_URL = '{{ pe_api_url|escapejs }}';
+const PE_API_KEY = '{{ pe_api_key|escapejs }}';
+
+// ── API client ───────────────────────────────────────────────────
+async function peApiFetch(path, options = {}) {
+  const res = await fetch(`${PE_API_URL}/v1${path}`, {
+    ...options,
+    headers: {
+      'Authorization': `Bearer ${PE_API_KEY}`,
+      'Content-Type': 'application/json',
+      ...(options.headers || {}),
+    },
+  });
+  if (!res.ok) {
+    let err;
+    try { err = await res.json(); } catch { err = {}; }
+    throw new Error(err.error || `API error ${res.status}`);
+  }
+  return res.json();
+}
+
+// ── Helpers ──────────────────────────────────────────────────────
+function formatAUM(aum) {
+  if (!aum) return '—';
+  if (aum >= 1e9) return `$${(aum / 1e9).toFixed(1)}B`;
+  if (aum >= 1e6) return `$${(aum / 1e6).toFixed(0)}M`;
+  return `$${aum.toLocaleString()}`;
+}
+
+function scoreColor(score) {
+  if (score >= 80) return '#34d399';
+  if (score >= 60) return '#fbbf24';
+  if (score >= 40) return '#fb923c';
+  return '#fb7185';
+}
+
+function scoreBar(label, score) {
+  return `
+    <div style="margin-bottom:0.35rem;">
+      <div style="display:flex;justify-content:space-between;margin-bottom:0.25rem;">
+        <span style="font-size:0.7rem;color:var(--text-tertiary);">${label}</span>
+        <span class="pe-mono" style="font-size:0.7rem;font-weight:600;color:${scoreColor(score)};">${score}</span>
+      </div>
+      <div class="pe-bar-track"><div class="pe-bar-fill" style="width:${score}%;background:${scoreColor(score)};"></div></div>
+    </div>`;
+}
+
+const SIGNAL_COLORS = {
+  acquisition: '#00e5c8', fund_close: '#34d399', exit: '#fb923c',
+  portfolio_add: '#a78bfa', hiring: '#fbbf24',
+};
+function sigColor(type) { return SIGNAL_COLORS[type] || '#9899b0'; }
+
+// ── Tab switching ────────────────────────────────────────────────
+let activeTab = 0;
+const TAB_COUNT = 5;
+let firmsLoaded = false;
+let signalsLoaded = false;
+let keysLoaded = false;
+
+function switchTab(i) {
+  for (let t = 0; t < TAB_COUNT; t++) {
+    document.getElementById(`tab-${t}`).classList.toggle('active', t === i);
+    const p = document.getElementById(`panel-${t}`);
+    if (t === i) {
+      p.style.display = '';
+      p.classList.remove('hidden');
+    } else {
+      p.classList.add('hidden');
+      p.style.display = 'none';
+    }
+  }
+  activeTab = i;
+  if (i === 2 && !firmsLoaded) { firmsLoaded = true; loadFirms(); }
+  if (i === 3 && !signalsLoaded) { signalsLoaded = true; loadSignals(); }
+  if (i === 4 && !keysLoaded) { keysLoaded = true; loadKeys(); }
+}
+
+// ── Init: fetch stats for header ─────────────────────────────────
+(async () => {
+  try {
+    const r = await peApiFetch('/stats');
+    document.getElementById('stat-firms').textContent = (r.database.pe_firms || 0).toLocaleString();
+    document.getElementById('stat-signals').textContent = (r.database.deal_signals || 0).toLocaleString();
+    document.getElementById('header-stats').style.display = 'flex';
+    document.getElementById('header-spinner').style.display = 'none';
+  } catch (e) {
+    document.getElementById('header-spinner').style.display = 'none';
+    const el = document.getElementById('header-error');
+    el.textContent = `Cannot reach PE API: ${e.message}`;
+    el.classList.remove('hidden');
+  }
+})();
+
+// ── MATCH TAB ────────────────────────────────────────────────────
+const MATCH_EXAMPLE = {
+  industry: 'HVAC & mechanical services',
+  revenue: '$8M', ebitda: '$1.2M', location: 'Dallas, Texas',
+  dealType: 'Recapitalization',
+  description: 'Founder-led residential and commercial HVAC company, 22 years in business, strong recurring maintenance contract base.',
+  additionalContext: 'Founder wants to retain minority stake and stay involved operationally.',
+};
+
+function loadMatchExample() {
+  document.getElementById('m-industry').value = MATCH_EXAMPLE.industry;
+  document.getElementById('m-revenue').value = MATCH_EXAMPLE.revenue;
+  document.getElementById('m-ebitda').value = MATCH_EXAMPLE.ebitda;
+  document.getElementById('m-location').value = MATCH_EXAMPLE.location;
+  document.getElementById('m-deal-type').value = MATCH_EXAMPLE.dealType;
+  document.getElementById('m-desc').value = MATCH_EXAMPLE.description;
+  document.getElementById('m-context').value = MATCH_EXAMPLE.additionalContext;
+}
+
+let expandedMatch = null;
+
+const HISTORY_KEY = 'pe_match_history';
+const MAX_HISTORY = 10;
+
+function loadSearchHistory() {
+  try { return JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]'); }
+  catch { return []; }
+}
+
+function saveSearch(form, result) {
+  const history = loadSearchHistory();
+  history.unshift({ ts: Date.now(), form, result });
+  if (history.length > MAX_HISTORY) history.length = MAX_HISTORY;
+  localStorage.setItem(HISTORY_KEY, JSON.stringify(history));
+  renderRecentSearches();
+}
+
+function clearSearchHistory() {
+  localStorage.removeItem(HISTORY_KEY);
+  renderRecentSearches();
+}
+
+function restoreSearch(index) {
+  const history = loadSearchHistory();
+  const entry = history[index];
+  if (!entry) return;
+  const f = entry.form;
+  document.getElementById('m-industry').value = f.industry || '';
+  document.getElementById('m-revenue').value = f.revenue || '';
+  document.getElementById('m-ebitda').value = f.ebitda || '';
+  document.getElementById('m-location').value = f.location || '';
+  document.getElementById('m-deal-type').value = f.dealType || '';
+  document.getElementById('m-desc').value = f.description || '';
+  document.getElementById('m-context').value = f.additionalContext || '';
+  expandedMatch = null;
+  document.getElementById('match-results').innerHTML = renderMatchResults(entry.result);
+}
+
+function renderRecentSearches() {
+  const history = loadSearchHistory();
+  const card = document.getElementById('recent-searches-card');
+  const list = document.getElementById('recent-searches-list');
+  if (!history.length) { card.style.display = 'none'; return; }
+  card.style.display = '';
+  list.innerHTML = history.map((entry, i) => {
+    const date = new Date(entry.ts).toLocaleDateString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    const matchCount = (entry.result.matches || []).length;
+    const industry = entry.form.industry || 'Unknown';
+    const sub = [entry.form.location, entry.form.dealType].filter(Boolean).join(' · ');
+    return `
+      <button onclick="restoreSearch(${i})" style="width:100%;text-align:left;background:rgba(255,255,255,0.02);border:1px solid var(--border-subtle);border-radius:4px;padding:0.55rem 0.75rem;cursor:pointer;transition:border-color 0.15s;" onmouseover="this.style.borderColor='var(--border-default)'" onmouseout="this.style.borderColor='var(--border-subtle)'">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.5rem;">
+          <span style="font-size:0.82rem;font-weight:500;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${industry}</span>
+          <span class="pe-mono" style="font-size:0.68rem;color:var(--cyan);flex-shrink:0;">${matchCount} match${matchCount !== 1 ? 'es' : ''}</span>
+        </div>
+        ${sub ? `<div style="font-size:0.72rem;color:var(--text-tertiary);margin-top:0.15rem;">${sub}</div>` : ''}
+        <div style="font-size:0.68rem;color:var(--text-tertiary);margin-top:0.2rem;">${date}</div>
+      </button>`;
+  }).join('');
+}
+
+async function runMatch() {
+  const industry = document.getElementById('m-industry').value.trim();
+  if (!industry) return;
+  const btn = document.getElementById('match-btn');
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner" style="width:14px;height:14px;flex-shrink:0;"></span> Matching...';
+  const results = document.getElementById('match-results');
+  results.innerHTML = `<div class="pe-card" style="text-align:center;padding:2.5rem;"><div class="spinner" style="margin:0 auto 0.75rem;"></div><p style="font-size:0.85rem;color:var(--text-secondary);">Claude is analysing PE firm theses against your company profile...</p></div>`;
+  const form = {
+    industry,
+    revenue: document.getElementById('m-revenue').value,
+    ebitda: document.getElementById('m-ebitda').value,
+    location: document.getElementById('m-location').value,
+    dealType: document.getElementById('m-deal-type').value,
+    description: document.getElementById('m-desc').value,
+    additionalContext: document.getElementById('m-context').value,
+  };
+  try {
+    const r = await peApiFetch('/match', { method: 'POST', body: JSON.stringify(form) });
+    expandedMatch = null;
+    results.innerHTML = renderMatchResults(r);
+    saveSearch(form, r);
+  } catch (e) {
+    results.innerHTML = `<div style="padding:0.75rem;background:rgba(251,113,133,0.08);border:1px solid rgba(251,113,133,0.25);border-radius:4px;font-size:0.82rem;color:var(--rose);">${e.message}</div>`;
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg> Find PE Matches';
+  }
+}
+
+function renderMatchResults(r) {
+  const matches = r.matches || [];
+
+  if (!matches.length) {
+    const msg = r.message || 'No matches found.';
+    return `<div style="text-align:center;padding:3rem 1rem;border:1px dashed rgba(0,229,200,0.15);border-radius:6px;">
+      <p style="font-size:0.875rem;color:var(--text-secondary);">${msg}</p>
+    </div>`;
+  }
+
+  let html = '';
+  if (r.summary) {
+    html += `
+      <div class="pe-card" style="margin-bottom:0.85rem;border-color:rgba(0,229,200,0.18);background:rgba(0,229,200,0.03);">
+        <div class="pe-label" style="margin-bottom:0.5rem;">AI Summary</div>
+        <p style="font-size:0.875rem;line-height:1.7;color:var(--text-primary);">${r.summary}</p>
+        ${r.top_recommendation ? `<div style="margin-top:0.75rem;padding-top:0.75rem;border-top:1px solid var(--border-subtle);">
+          <span style="font-size:0.75rem;color:var(--text-tertiary);">Top Pick → </span>
+          <span style="font-size:0.75rem;color:var(--green);">${r.top_recommendation}</span>
+        </div>` : ''}
+      </div>`;
+  }
+  matches.forEach(m => { html += renderMatchCard(m); });
+  return html;
+}
+
+function renderMatchCard(m) {
+  const reasons = (m.match_reasons || []).map(r => `
+    <div style="display:flex;gap:0.6rem;align-items:flex-start;margin-bottom:0.4rem;">
+      <div style="width:4px;height:4px;border-radius:50%;background:var(--green);margin-top:7px;flex-shrink:0;"></div>
+      <span style="font-size:0.8rem;line-height:1.6;color:var(--text-primary);">${r}</span>
+    </div>`).join('');
+  const concerns = (m.concerns || []).map(c => `
+    <div style="display:flex;gap:0.6rem;align-items:flex-start;margin-bottom:0.4rem;">
+      <div style="width:4px;height:4px;border-radius:50%;background:var(--amber);margin-top:7px;flex-shrink:0;"></div>
+      <span style="font-size:0.8rem;line-height:1.6;color:var(--text-primary);">${c}</span>
+    </div>`).join('');
+  const website = m.firm_website ? `<a href="${m.firm_website}" target="_blank" rel="noopener" style="color:var(--text-tertiary);line-height:1;" title="Open website">
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg></a>` : '';
+  return `
+    <div class="pe-card pe-card-hover" style="margin-bottom:0.6rem;cursor:pointer;" onclick="toggleMatchCard('${m.firm_id}')">
+      <div style="display:flex;align-items:center;gap:0.75rem;">
+        <div style="width:52px;height:52px;border-radius:4px;flex-shrink:0;border:2px solid ${scoreColor(m.overall_score)};display:flex;align-items:center;justify-content:center;box-shadow:0 0 10px ${scoreColor(m.overall_score)}44;">
+          <span class="pe-mono" style="font-weight:700;font-size:1.1rem;color:${scoreColor(m.overall_score)};">${m.overall_score}</span>
+        </div>
+        <div style="flex:1;min-width:0;">
+          <div style="display:flex;align-items:center;gap:0.4rem;margin-bottom:0.2rem;">
+            <span style="font-size:0.9rem;font-weight:600;color:var(--text-primary);">${m.firm_name}</span>
+            ${website}
+          </div>
+          <span style="font-size:0.8rem;color:var(--text-secondary);">${m.firm_location} · ${formatAUM(m.firm_aum)}</span>
+        </div>
+        <div style="min-width:100px;margin-right:0.5rem;">
+          ${scoreBar('Match', m.match_score)}
+          ${scoreBar('Activity', m.activity_score)}
+        </div>
+        <svg id="chevron-${m.firm_id}" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--text-tertiary)" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+      </div>
+      <div class="match-detail" id="detail-${m.firm_id}">
+        <div style="margin-top:0.85rem;padding-top:0.85rem;border-top:1px solid var(--border-subtle);display:flex;flex-direction:column;gap:0.75rem;">
+          <div>
+            <div style="font-size:0.65rem;font-family:'IBM Plex Mono',monospace;letter-spacing:0.1em;text-transform:uppercase;color:var(--green);margin-bottom:0.4rem;">Why it fits</div>
+            ${reasons}
+          </div>
+          ${m.concerns && m.concerns.length ? `<div>
+            <div style="font-size:0.65rem;font-family:'IBM Plex Mono',monospace;letter-spacing:0.1em;text-transform:uppercase;color:var(--amber);margin-bottom:0.4rem;">Watch outs</div>
+            ${concerns}
+          </div>` : ''}
+          <div style="padding:0.75rem;background:rgba(0,229,200,0.04);border:1px solid rgba(0,229,200,0.12);border-radius:4px;">
+            <div style="font-size:0.65rem;font-family:'IBM Plex Mono',monospace;letter-spacing:0.1em;text-transform:uppercase;color:var(--cyan);margin-bottom:0.35rem;">Recommended approach</div>
+            <p style="font-size:0.8rem;line-height:1.7;color:var(--text-primary);">${m.recommended_approach}</p>
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
+function toggleMatchCard(firmId) {
+  const detail = document.getElementById(`detail-${firmId}`);
+  const chevron = document.getElementById(`chevron-${firmId}`);
+  if (!detail) return;
+  const isOpen = detail.classList.contains('open');
+  detail.classList.toggle('open', !isOpen);
+  chevron.style.transform = isOpen ? '' : 'rotate(180deg)';
+}
+
+// ── CHAT TAB ─────────────────────────────────────────────────────
+let chatHistory = [];
+
+function clearChat() {
+  chatHistory = [];
+  document.getElementById('chat-starters').style.display = 'flex';
+  const msgs = document.getElementById('chat-messages');
+  // remove non-starters
+  Array.from(msgs.children).forEach(c => {
+    if (c.id !== 'chat-starters') c.remove();
+  });
+  document.getElementById('chat-clear-btn').classList.add('hidden');
+}
+
+async function sendChat(question) {
+  const inputEl = document.getElementById('chat-input');
+  const q = question || inputEl.value.trim();
+  if (!q) return;
+  inputEl.value = '';
+  document.getElementById('chat-starters').style.display = 'none';
+  document.getElementById('chat-clear-btn').classList.remove('hidden');
+
+  const msgs = document.getElementById('chat-messages');
+  const userBubble = document.createElement('div');
+  userBubble.innerHTML = `<div class="chat-bubble-user pe-mono" style="font-size:0.82rem;white-space:pre-wrap;">${q}</div>`;
+  userBubble.style.display = 'flex';
+  userBubble.style.justifyContent = 'flex-end';
+  msgs.appendChild(userBubble);
+
+  const typingEl = document.createElement('div');
+  typingEl.style.display = 'flex';
+  typingEl.style.alignItems = 'center';
+  typingEl.style.gap = '0.5rem';
+  typingEl.innerHTML = `<div class="spinner" style="width:14px;height:14px;"></div><span style="font-size:0.75rem;color:var(--text-tertiary);">Querying database...</span>`;
+  msgs.appendChild(typingEl);
+  msgs.scrollTop = msgs.scrollHeight;
+
+  try {
+    const r = await peApiFetch('/chat', {
+      method: 'POST',
+      body: JSON.stringify({ question: q, conversation_history: chatHistory }),
+    });
+    typingEl.remove();
+    chatHistory.push({ role: 'user', content: q });
+    chatHistory.push({ role: 'assistant', content: r.answer });
+
+    const aiBubble = document.createElement('div');
+    aiBubble.style.display = 'flex';
+    aiBubble.style.justifyContent = 'flex-start';
+    aiBubble.innerHTML = `
+      <div class="chat-bubble-ai">
+        <div class="pe-label" style="font-size:0.6rem;margin-bottom:0.4rem;">PE Intelligence</div>
+        <p class="pe-sans" style="font-size:0.875rem;line-height:1.7;white-space:pre-wrap;color:var(--text-primary);">${r.answer}</p>
+      </div>`;
+    msgs.appendChild(aiBubble);
+  } catch (e) {
+    typingEl.remove();
+    const errBubble = document.createElement('div');
+    errBubble.style.display = 'flex';
+    errBubble.style.justifyContent = 'flex-start';
+    errBubble.innerHTML = `<div class="chat-bubble-ai" style="color:var(--rose);font-size:0.82rem;">Error: ${e.message}</div>`;
+    msgs.appendChild(errBubble);
+  }
+  msgs.scrollTop = msgs.scrollHeight;
+}
+
+// ── ACTIVE FIRMS TAB ─────────────────────────────────────────────
+async function loadFirms() {
+  const grid = document.getElementById('firms-grid');
+  grid.innerHTML = `<div style="grid-column:1/-1;text-align:center;padding:3rem;"><div class="spinner" style="margin:0 auto;"></div></div>`;
+  const state = document.getElementById('af-state').value;
+  const industry = document.getElementById('af-industry').value.trim();
+  const minScore = document.getElementById('af-min-score').value;
+  const qs = new URLSearchParams();
+  if (state) qs.set('state', state);
+  if (industry) qs.set('industry', industry);
+  if (minScore) qs.set('min_score', minScore);
+  qs.set('limit', '50');
+  try {
+    const r = await peApiFetch(`/firms/active?${qs}`);
+    document.getElementById('af-count').textContent = `${r.count || r.firms.length} firms found`;
+    if (!r.firms.length) {
+      grid.innerHTML = `<div style="grid-column:1/-1;text-align:center;padding:3rem;border:1px dashed rgba(0,229,200,0.15);border-radius:6px;"><p style="font-size:0.875rem;color:var(--text-secondary);">No firms found. Try lowering the minimum activity score.</p></div>`;
+      return;
+    }
+    grid.innerHTML = r.firms.map(renderFirmCard).join('');
+  } catch (e) {
+    grid.innerHTML = `<div style="grid-column:1/-1;padding:0.75rem;background:rgba(251,113,133,0.08);border:1px solid rgba(251,113,133,0.25);border-radius:4px;font-size:0.82rem;color:var(--rose);">${e.message}</div>`;
+  }
+}
+
+function trendIcon(trend) {
+  if (trend === 'rising') return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--green)" stroke-width="2"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>`;
+  if (trend === 'declining') return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--rose)" stroke-width="2"><polyline points="23 18 13.5 8.5 8.5 13.5 1 6"/><polyline points="17 18 23 18 23 12"/></svg>`;
+  return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--text-tertiary)" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
+}
+
+function renderFirmCard(firm) {
+  const industries = (firm.target_industries || []).slice(0, 4).map(ind =>
+    `<span style="font-size:0.65rem;padding:0.1rem 0.4rem;border-radius:2px;background:rgba(0,229,200,0.07);color:var(--cyan-light);border:1px solid rgba(0,229,200,0.15);">${ind}</span>`
+  ).join('') + (firm.target_industries && firm.target_industries.length > 4 ?
+    `<span style="font-size:0.65rem;color:var(--text-tertiary);">+${firm.target_industries.length - 4}</span>` : '');
+  const website = firm.website ? `<a href="${firm.website}" target="_blank" rel="noopener" style="color:var(--text-tertiary);">
+    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg></a>` : '';
+  const lastDeal = firm.last_deal ? `<div style="font-size:0.7rem;color:var(--text-tertiary);margin-top:auto;">Last deal: ${new Date(firm.last_deal).toLocaleDateString()}</div>` : '';
+  return `
+    <div class="pe-card pe-card-hover" style="display:flex;flex-direction:column;gap:0.6rem;">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;">
+        <div style="flex:1;min-width:0;">
+          <div style="display:flex;align-items:center;gap:0.4rem;margin-bottom:0.15rem;">
+            <span style="font-size:0.875rem;font-weight:600;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${firm.name}</span>
+            ${website}
+          </div>
+          <span style="font-size:0.78rem;color:var(--text-secondary);">${firm.location} · ${formatAUM(firm.aum_usd)}</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:0.3rem;flex-shrink:0;margin-left:0.5rem;">
+          ${trendIcon(firm.trend)}
+          <span class="pe-mono" style="font-weight:700;font-size:1.05rem;color:${scoreColor(firm.activity_score)};">${Math.round(firm.activity_score)}</span>
+        </div>
+      </div>
+      <div>
+        <div style="display:flex;justify-content:space-between;margin-bottom:0.25rem;">
+          <span style="font-size:0.7rem;color:var(--text-tertiary);">Activity score</span>
+          <span style="font-size:0.7rem;color:var(--text-tertiary);">${firm.signals_last_30d} signals / 30d</span>
+        </div>
+        <div class="pe-bar-track"><div class="pe-bar-fill" style="width:${firm.activity_score}%;background:${scoreColor(firm.activity_score)};"></div></div>
+      </div>
+      ${firm.thesis_summary ? `<p style="font-size:0.78rem;color:var(--text-secondary);line-height:1.55;">${firm.thesis_summary}</p>` : ''}
+      ${industries ? `<div style="display:flex;flex-wrap:wrap;gap:0.3rem;">${industries}</div>` : ''}
+      ${lastDeal}
+    </div>`;
+}
+
+// ── SIGNALS TAB ──────────────────────────────────────────────────
+async function loadSignals() {
+  const feed = document.getElementById('signals-feed');
+  feed.innerHTML = `<div style="text-align:center;padding:3rem;"><div class="spinner" style="margin:0 auto;"></div></div>`;
+  const type = document.getElementById('sig-type').value;
+  const qs = new URLSearchParams();
+  if (type) qs.set('type', type);
+  qs.set('limit', '50');
+  try {
+    const r = await peApiFetch(`/signals?${qs}`);
+    document.getElementById('sig-count').textContent = `${r.count || r.signals.length} signals`;
+    if (!r.signals.length) {
+      feed.innerHTML = `<div style="text-align:center;padding:3rem;border:1px dashed rgba(0,229,200,0.15);border-radius:6px;"><p style="font-size:0.875rem;color:var(--text-secondary);">No signals yet. Run the ingestion script on the API to pull deal activity.</p></div>`;
+      return;
+    }
+    // Group by date
+    const grouped = {};
+    r.signals.forEach(s => {
+      const date = s.published_at
+        ? new Date(s.published_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+        : 'Unknown date';
+      if (!grouped[date]) grouped[date] = [];
+      grouped[date].push(s);
+    });
+    feed.innerHTML = Object.entries(grouped).map(([date, signals]) => `
+      <div style="margin-bottom:1.5rem;">
+        <div style="font-size:0.7rem;font-family:'IBM Plex Mono',monospace;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-tertiary);margin-bottom:0.65rem;">${date}</div>
+        <div style="display:flex;flex-direction:column;gap:0.5rem;">
+          ${signals.map(renderSignalRow).join('')}
+        </div>
+      </div>`).join('');
+  } catch (e) {
+    feed.innerHTML = `<div style="padding:0.75rem;background:rgba(251,113,133,0.08);border:1px solid rgba(251,113,133,0.25);border-radius:4px;font-size:0.82rem;color:var(--rose);">${e.message}</div>`;
+  }
+}
+
+function renderSignalRow(s) {
+  const color = sigColor(s.signal_type);
+  const firmName = s.pe_firms && (s.pe_firms.name || (Array.isArray(s.pe_firms) && s.pe_firms[0] && s.pe_firms[0].name)) || 'Unknown firm';
+  const link = s.source_url ? `<a href="${s.source_url}" target="_blank" rel="noopener" style="color:var(--text-tertiary);flex-shrink:0;margin-top:2px;">
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg></a>` : '';
+  return `
+    <div class="pe-card pe-card-hover" style="display:flex;gap:0.75rem;align-items:flex-start;padding:0.75rem 1rem;">
+      <div style="width:3px;border-radius:2px;flex-shrink:0;align-self:stretch;background:${color};"></div>
+      <div style="flex:1;min-width:0;">
+        <div style="display:flex;gap:0.5rem;align-items:center;margin-bottom:0.4rem;flex-wrap:wrap;">
+          <span class="sig-pill" style="background:${color}18;color:${color};border:1px solid ${color}44;">${s.signal_type.replace(/_/g,' ')}</span>
+          <span class="pe-mono" style="font-size:0.75rem;font-weight:600;color:var(--cyan);">${firmName}</span>
+          <span style="font-size:0.72rem;color:var(--text-tertiary);">via ${s.source_name}</span>
+        </div>
+        <p style="font-size:0.82rem;color:var(--text-primary);line-height:1.5;margin-bottom:0.25rem;">${s.headline}</p>
+        ${s.summary ? `<p style="font-size:0.78rem;color:var(--text-secondary);line-height:1.5;">${s.summary}</p>` : ''}
+      </div>
+      ${link}
+    </div>`;
+}
+
+// ── API KEYS TAB ─────────────────────────────────────────────────
+async function loadKeys() {
+  const body = document.getElementById('keys-body');
+  body.innerHTML = `<div style="text-align:center;padding:2rem;"><div class="spinner" style="margin:0 auto;"></div></div>`;
+  try {
+    const r = await peApiFetch('/keys');
+    renderKeysTable(r.keys || []);
+  } catch (e) {
+    body.innerHTML = `<p style="padding:1.5rem;font-size:0.82rem;color:var(--rose);">${e.message}</p>`;
+  }
+}
+
+function renderKeysTable(keys) {
+  const body = document.getElementById('keys-body');
+  if (!keys.length) {
+    body.innerHTML = `<div style="padding:2rem;text-align:center;color:var(--text-tertiary);font-size:0.85rem;">No API keys yet.</div>`;
+    return;
+  }
+  body.innerHTML = `
+    <table class="pe-table">
+      <thead>
+        <tr>
+          <th>Name</th><th>Status</th><th>Created</th><th>Last used</th><th style="text-align:right;">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${keys.map(k => `
+          <tr>
+            <td>
+              <div style="font-size:0.85rem;font-weight:500;color:var(--text-primary);">${k.name}</div>
+              <div class="pe-mono" style="font-size:0.7rem;color:var(--text-tertiary);">${k.id.slice(0,8)}...</div>
+            </td>
+            <td>
+              <span style="font-size:0.65rem;font-family:'IBM Plex Mono',monospace;padding:0.15rem 0.5rem;border-radius:2px;
+                background:${k.is_active ? 'rgba(52,211,153,0.1)' : 'rgba(251,113,133,0.1)'};
+                color:${k.is_active ? 'var(--green)' : 'var(--rose)'};
+                border:1px solid ${k.is_active ? 'rgba(52,211,153,0.3)' : 'rgba(251,113,133,0.3)'};">
+                ${k.is_active ? 'Active' : 'Revoked'}
+              </span>
+            </td>
+            <td style="font-size:0.78rem;color:var(--text-secondary);">${new Date(k.created_at).toLocaleDateString()}</td>
+            <td style="font-size:0.78rem;color:var(--text-secondary);">${k.last_used_at ? new Date(k.last_used_at).toLocaleDateString() : 'Never'}</td>
+            <td style="text-align:right;">
+              ${k.is_active ? `<button onclick="revokeKey('${k.id}')" class="pe-btn pe-btn-outline" style="font-size:0.7rem;padding:0.25rem 0.6rem;color:var(--rose);border-color:rgba(251,113,133,0.3);">Revoke</button>` : ''}
+            </td>
+          </tr>`).join('')}
+      </tbody>
+    </table>`;
+}
+
+async function createKey() {
+  const name = document.getElementById('new-key-name').value.trim();
+  if (!name) return;
+  const btn = document.getElementById('create-key-btn');
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner" style="width:13px;height:13px;"></span> Creating...';
+  const errEl = document.getElementById('keys-error');
+  errEl.classList.add('hidden');
+  try {
+    const r = await peApiFetch('/keys', { method: 'POST', body: JSON.stringify({ name }) });
+    document.getElementById('new-key-name').value = '';
+    document.getElementById('new-key-value').textContent = r.key;
+    document.getElementById('copy-confirm').classList.add('hidden');
+    document.getElementById('new-key-dialog').style.display = 'flex';
+    await loadKeys();
+  } catch (e) {
+    errEl.textContent = e.message;
+    errEl.classList.remove('hidden');
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg> Create Key';
+  }
+}
+
+async function revokeKey(id) {
+  if (!confirm('Revoke this API key? Any services using it will lose access immediately.')) return;
+  try {
+    await peApiFetch(`/keys/${id}`, { method: 'DELETE' });
+    await loadKeys();
+  } catch (e) {
+    const errEl = document.getElementById('keys-error');
+    errEl.textContent = e.message;
+    errEl.classList.remove('hidden');
+  }
+}
+
+function copyNewKey() {
+  const key = document.getElementById('new-key-value').textContent;
+  navigator.clipboard.writeText(key).then(() => {
+    const el = document.getElementById('copy-confirm');
+    el.classList.remove('hidden');
+    setTimeout(() => el.classList.add('hidden'), 2000);
+  });
+}
+
+function closeKeyDialog() {
+  document.getElementById('new-key-dialog').style.display = 'none';
+}
+
+// Init hidden panels
+document.querySelectorAll('[id^="panel-"]').forEach((p, i) => {
+  if (i !== 0) { p.classList.add('hidden'); p.style.display = 'none'; }
+});
+
+// Restore last match result and recent searches on load
+(function() {
+  renderRecentSearches();
+  const history = loadSearchHistory();
+  if (history.length) {
+    expandedMatch = null;
+    document.getElementById('match-results').innerHTML = renderMatchResults(history[0].result);
+    const f = history[0].form;
+    document.getElementById('m-industry').value = f.industry || '';
+    document.getElementById('m-revenue').value = f.revenue || '';
+    document.getElementById('m-ebitda').value = f.ebitda || '';
+    document.getElementById('m-location').value = f.location || '';
+    document.getElementById('m-deal-type').value = f.dealType || '';
+    document.getElementById('m-desc').value = f.description || '';
+    document.getElementById('m-context').value = f.additionalContext || '';
+  }
+})();
+
+// Responsive: stack match grid on small screens
+if (window.innerWidth < 900) {
+  const grid = document.querySelector('.match-grid');
+  if (grid) grid.style.gridTemplateColumns = '1fr';
+}
+</script>
+{% endblock %}

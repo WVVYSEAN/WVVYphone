@@ -1,0 +1,310 @@
+{% extends "crm/base.html" %}
+{% block title %}{{ campaign.name }} — preview{% endblock %}
+
+{% block extra_head %}
+<link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@300;400;500&display=swap" rel="stylesheet">
+<style>
+:root {
+  --bg:      #070b10;
+  --surface: #0d1520;
+  --border:  rgba(0,212,255,0.08);
+  --cyan:    #00d4ff;
+  --teal:    #00ffcc;
+  --purple:  #a855f7;
+  --orange:  #ff6b35;
+  --green:   #22d96a;
+  --red:     #ff3b5c;
+  --text:    #e2eaf4;
+  --muted:   #8eb3e1;
+}
+body { background: var(--bg); color: var(--text); }
+
+.pv-wrap   { max-width: 1000px; margin: 0 auto; padding: 32px 24px 80px; }
+.pv-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; margin-bottom: 10px; }
+.pv-title  { font-family: 'Inter Tight', sans-serif; font-size: 22px; font-weight: 700; }
+.pv-sub    { font-family: 'DM Mono', monospace; font-size: 12px; color: var(--muted); margin-top: 6px; }
+.pv-back   { font-family: 'DM Mono', monospace; font-size: 13px; color: var(--muted); text-decoration: none; }
+.pv-back:hover { color: var(--cyan); }
+
+.pv-summary { display: flex; gap: 8px; margin: 20px 0 28px; flex-wrap: wrap; }
+
+.pv-badge { display: inline-block; padding: 3px 10px; border-radius: 20px; font-family: 'DM Mono', monospace;
+            font-size: 12px; letter-spacing: .1em; text-transform: uppercase; white-space: nowrap; }
+.pv-badge-pending           { background: rgba(138,179,225,0.08); color: var(--muted);  border: 1px solid var(--border); }
+.pv-badge-approved          { background: rgba(34,217,106,0.12);  color: var(--green);  border: 1px solid rgba(34,217,106,0.25); }
+.pv-badge-changes_requested { background: rgba(255,107,53,0.12);  color: var(--orange); border: 1px solid rgba(255,107,53,0.25); }
+.pv-badge-meta              { background: rgba(0,212,255,0.08);   color: var(--cyan);   border: 1px solid rgba(0,212,255,0.2); }
+
+.pv-card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+           margin-bottom: 22px; overflow: hidden; }
+.pv-card-head { padding: 18px 22px; border-bottom: 1px solid var(--border); }
+.pv-card-top  { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.pv-label     { font-family: 'DM Mono', monospace; font-size: 12px; letter-spacing: .14em;
+                text-transform: uppercase; color: var(--muted); }
+.pv-subject   { font-family: 'Inter Tight', sans-serif; font-size: 16px; font-weight: 700; margin-top: 8px; }
+.pv-preheader { font-size: 12.5px; color: var(--muted); margin-top: 5px; }
+
+.pv-tabs { display: flex; gap: 6px; padding: 12px 22px; border-bottom: 1px solid var(--border);
+           align-items: center; flex-wrap: wrap; }
+.pv-tab  { background: transparent; border: 1px solid var(--border); color: var(--muted);
+           font-family: 'DM Mono', monospace; font-size: 12px; letter-spacing: .08em; text-transform: uppercase;
+           padding: 6px 13px; border-radius: 7px; cursor: pointer; transition: all .15s; }
+.pv-tab:hover  { color: var(--text); }
+.pv-tab.active { background: rgba(0,212,255,0.12); border-color: rgba(0,212,255,0.3); color: var(--cyan); }
+.pv-tab-hint   { font-family: 'DM Mono', monospace; font-size: 12px; color: var(--muted); margin-left: auto; }
+
+/* A light stage behind the email: these designs have a cream background, and on
+   a near-black page an unframed email looks like a rendering fault. */
+.pv-stage { background: #4a4f57; padding: 24px 0; display: flex; justify-content: center; }
+.pv-frame-shell { width: 640px; max-width: 100%; transition: width .18s; background: #fff; }
+.pv-frame-shell.mobile { width: 390px; }
+.pv-frame { width: 100%; border: 0; display: block; min-height: 400px; }
+
+.pv-text { display: none; margin: 0; padding: 24px 26px; background: #0a1119; color: #cfe0f2;
+           font-family: 'DM Mono', monospace; font-size: 12.5px; line-height: 1.65;
+           white-space: pre-wrap; word-break: break-word; max-height: 620px; overflow-y: auto; }
+
+.pv-review { padding: 16px 22px 20px; border-top: 1px solid var(--border);
+             display: flex; gap: 12px; align-items: flex-start; flex-wrap: wrap; }
+.pv-comment { flex: 1 1 320px; min-height: 40px; background: var(--surface2); border: 1px solid rgba(0,212,255,0.15);
+              border-radius: 8px; color: var(--text); font-size: 12.5px; padding: 10px 12px;
+              box-sizing: border-box; outline: none; resize: vertical; font-family: inherit; }
+.pv-comment:focus { border-color: rgba(0,212,255,0.4); }
+.pv-actions { display: flex; gap: 8px; }
+.pv-btn { font-family: 'DM Mono', monospace; font-size: 13px; padding: 9px 16px; border-radius: 8px;
+          cursor: pointer; white-space: nowrap; transition: opacity .15s; }
+.pv-btn:hover { opacity: .82; }
+.pv-btn-approve { background: rgba(34,217,106,0.12); border: 1px solid rgba(34,217,106,0.3); color: var(--green); }
+.pv-btn-changes { background: rgba(255,107,53,0.12); border: 1px solid rgba(255,107,53,0.3); color: var(--orange); }
+.pv-trigger { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 14px; }
+.pv-select  { background: var(--surface2, #0b1624); border: 1px solid var(--border); border-radius: 8px;
+              color: var(--text); font-size: 12px; padding: 8px 10px; min-width: 200px; max-width: 100%; }
+.pv-btn-trigger { background: rgba(0,212,255,0.12); border: 1px solid rgba(0,212,255,0.3); color: var(--cyan); }
+.pv-btn-trigger:disabled { opacity: .5; cursor: wait; }
+.pv-reviewed { font-family: 'DM Mono', monospace; font-size: 12px; color: var(--muted); padding: 0 22px 16px; }
+.pv-empty { text-align: center; padding: 60px 0; color: var(--muted);
+            font-family: 'DM Mono', monospace; font-size: 13px; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="pv-wrap">
+  <div class="pv-header">
+    <div>
+      <div class="pv-title">{{ campaign.name }}</div>
+      <div class="pv-sub">
+        Email preview — each one exactly as it will arrive, with the plain-text version alongside.
+      </div>
+    </div>
+    <a class="pv-back" href="{% url 'campaign_detail_view' campaign.pk %}">← Campaign settings</a>
+  </div>
+
+  <div class="pv-summary">
+    <span class="pv-badge pv-badge-meta">{{ counts.total }} email{{ counts.total|pluralize }}</span>
+    <span class="pv-badge pv-badge-approved">{{ counts.approved }} approved</span>
+    <span class="pv-badge pv-badge-changes_requested">{{ counts.changes_requested }} changes requested</span>
+    <span class="pv-badge pv-badge-pending">{{ counts.pending }} awaiting review</span>
+  </div>
+
+  {% if variants %}
+    {% for v in variants %}
+    <div class="pv-card" id="card-{{ v.pk }}">
+      <div class="pv-card-head">
+        <div class="pv-card-top">
+          <div class="pv-label">{{ v.label }}</div>
+          <span class="pv-badge pv-badge-{{ v.review_status }}" id="status-{{ v.pk }}">
+            {{ v.get_review_status_display }}
+          </span>
+        </div>
+        <div class="pv-subject">{{ v.subject_line }}</div>
+        {% if v.preheader %}<div class="pv-preheader">{{ v.preheader }}</div>{% endif %}
+        {% if members %}
+        <div class="pv-trigger">
+          <select class="pv-select" id="trigger-to-{{ v.pk }}" aria-label="Send a test to">
+            {% for m in members %}
+            <option value="{{ m.email }}"{% if m.email|lower == request.user.email|lower %} selected{% endif %}>{{ m.name }}</option>
+            {% endfor %}
+          </select>
+          <button class="pv-btn pv-btn-trigger" id="trigger-btn-{{ v.pk }}"
+                  onclick="triggerEmail({{ v.pk }})">Trigger email</button>
+        </div>
+        {% endif %}
+      </div>
+
+      <div class="pv-tabs">
+        <button class="pv-tab active" id="tab-desktop-{{ v.pk }}"
+                onclick="showDesktop({{ v.pk }})">Desktop</button>
+        <button class="pv-tab" id="tab-mobile-{{ v.pk }}"
+                onclick="showMobile({{ v.pk }})">Phone</button>
+        <button class="pv-tab" id="tab-text-{{ v.pk }}"
+                onclick="showText({{ v.pk }})">Plain text</button>
+        <span class="pv-tab-hint">
+          {% if v.is_designed %}Designed HTML{% else %}Typed text{% endif %}
+        </span>
+      </div>
+
+      <div class="pv-stage" id="stage-{{ v.pk }}">
+        <div class="pv-frame-shell" id="shell-{{ v.pk }}">
+          {# Sandboxed so nothing in the email can script the page. allow-same-origin
+             is kept because the height is read from the document to size the frame. #}
+          <iframe class="pv-frame" id="frame-{{ v.pk }}"
+                  src="{% url 'variant_rendered' v.pk %}"
+                  sandbox="allow-same-origin"
+                  loading="lazy"
+                  title="{{ v.subject_line }}"
+                  onload="fitFrame({{ v.pk }})"></iframe>
+        </div>
+      </div>
+
+      <pre class="pv-text" id="text-{{ v.pk }}">{{ v.body }}</pre>
+
+      <div class="pv-review">
+        <textarea class="pv-comment" id="comment-{{ v.pk }}" rows="1"
+                  placeholder="Notes for the team — required when requesting changes">{{ v.review_comment }}</textarea>
+        <div class="pv-actions">
+          <button class="pv-btn pv-btn-approve" onclick="review({{ v.pk }}, 'approved')">Approve</button>
+          <button class="pv-btn pv-btn-changes" onclick="review({{ v.pk }}, 'changes_requested')">Request changes</button>
+        </div>
+      </div>
+      <div class="pv-reviewed" id="reviewed-{{ v.pk }}">
+        {% if v.reviewed_at %}{{ v.get_review_status_display }} by {{ v.reviewed_by }} on {{ v.reviewed_at|date:"j M Y, H:i" }}{% endif %}
+      </div>
+    </div>
+    {% endfor %}
+  {% else %}
+    <div class="pv-empty">
+      No emails in this campaign yet. Import them with
+      <code>python manage.py import_designed_emails &lt;export.json&gt; --workspace {{ workspace.pk }}</code>
+    </div>
+  {% endif %}
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+  // Email documents have no viewport-driven height, so the iframe is sized to
+  // its content. Without this every email gets its own scrollbar, which makes a
+  // long design impossible to read and looks broken to a client.
+  function fitFrame(pk) {
+    const frame = document.getElementById('frame-' + pk);
+    try {
+      const doc = frame.contentDocument;
+      if (!doc || !doc.body) return;
+      frame.style.height = Math.max(doc.body.scrollHeight, doc.documentElement.scrollHeight) + 'px';
+    } catch (err) {
+      // Cross-origin should be impossible here, but a fixed height beats none.
+      frame.style.height = '1400px';
+    }
+  }
+
+  function _setTab(pk, active) {
+    ['desktop', 'mobile', 'text'].forEach(function (name) {
+      document.getElementById('tab-' + name + '-' + pk)
+        .classList.toggle('active', name === active);
+    });
+  }
+
+  function showDesktop(pk) {
+    document.getElementById('stage-' + pk).style.display = 'flex';
+    document.getElementById('text-' + pk).style.display = 'none';
+    document.getElementById('shell-' + pk).classList.remove('mobile');
+    _setTab(pk, 'desktop');
+    // Width changed, so the content reflowed and the old height no longer fits.
+    setTimeout(function () { fitFrame(pk); }, 200);
+  }
+
+  function showMobile(pk) {
+    document.getElementById('stage-' + pk).style.display = 'flex';
+    document.getElementById('text-' + pk).style.display = 'none';
+    document.getElementById('shell-' + pk).classList.add('mobile');
+    _setTab(pk, 'mobile');
+    setTimeout(function () { fitFrame(pk); }, 200);
+  }
+
+  function showText(pk) {
+    document.getElementById('stage-' + pk).style.display = 'none';
+    document.getElementById('text-' + pk).style.display = 'block';
+    _setTab(pk, 'text');
+  }
+
+  // Goes through the campaign test-send endpoint, so it is a "[Test]" email that
+  // warming never counts and the bounce webhook ignores. Paused emails work too.
+  async function triggerEmail(pk) {
+    const select = document.getElementById('trigger-to-' + pk);
+    const btn = document.getElementById('trigger-btn-' + pk);
+    const name = select.options[select.selectedIndex].text;
+    btn.disabled = true;
+    try {
+      const res = await fetch('/api/campaigns/{{ campaign.pk }}/send-test/', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-CSRFToken': getCsrf()},
+        body: JSON.stringify({email: select.value, variant_id: pk}),
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok) {
+        showToast(data.error || 'The email could not be sent.', true);
+        return;
+      }
+      showToast('Test sent to ' + name);
+    } catch (err) {
+      showToast('Network error — the email was not sent.', true);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function review(pk, status) {
+    const comment = document.getElementById('comment-' + pk).value.trim();
+    if (status === 'changes_requested' && !comment) {
+      showToast('Add a note saying what needs changing.', true);
+      document.getElementById('comment-' + pk).focus();
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/variants/' + pk + '/review/', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-CSRFToken': getCsrf()},
+        body: JSON.stringify({status: status, comment: comment}),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || 'Could not save that.', true);
+        return;
+      }
+
+      const badge = document.getElementById('status-' + pk);
+      badge.textContent = data.status_label;
+      badge.className = 'pv-badge pv-badge-' + data.status;
+
+      const when = data.reviewed_at ? new Date(data.reviewed_at) : null;
+      document.getElementById('reviewed-' + pk).textContent = when
+        ? data.status_label + ' by ' + data.reviewed_by + ' on ' + when.toLocaleString()
+        : '';
+
+      showToast(status === 'approved' ? 'Approved' : 'Changes requested');
+    } catch (err) {
+      showToast('Network error — nothing was saved.', true);
+    }
+  }
+
+  // Designs reflow at the 480px breakpoint, and a lazy frame can finish loading
+  // before its onload handler is attached, so every frame is measured once the
+  // page settles and again on resize.
+  window.addEventListener('load', function () {
+    document.querySelectorAll('.pv-frame').forEach(function (frame) {
+      fitFrame(frame.id.replace('frame-', ''));
+    });
+  });
+
+  let _resizeTimer = null;
+  window.addEventListener('resize', function () {
+    clearTimeout(_resizeTimer);
+    _resizeTimer = setTimeout(function () {
+      document.querySelectorAll('.pv-frame').forEach(function (frame) {
+        fitFrame(frame.id.replace('frame-', ''));
+      });
+    }, 250);
+  });
+</script>
+{% endblock %}

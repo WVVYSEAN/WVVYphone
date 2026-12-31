@@ -1,0 +1,18 @@
+{% load humanize %}
+<article style="margin-top:16px;padding-top:16px;border-top:1px solid #eae2dd">
+  <h3>{{ filing.issuer_name }}</h3>
+  <p class="cole-meta">Form {{ filing.form }} · Filed {{ filing.activity.filing_date|date:'M j, Y' }} · CIK {{ filing.issuer_cik }}</p>
+  <p class="cole-meta">{% if filing.identity_confirmed %}SEC issuer association confirmed{% else %}<strong>Issuer association under review.</strong> These are facts reported by the named issuer, not confirmed facts about this CRM company.{% endif %}</p>
+  <dl class="cole-details">
+    <dt>Offering amount (USD)</dt><dd>{% if filing.offering_indefinite %}Indefinite{% elif filing.offering_amount != None %}${{ filing.offering_amount|floatformat:2|intcomma }}{% else %}Not reported{% endif %}</dd>
+    <dt>Amount sold (USD)</dt><dd>{% if filing.amount_sold != None %}${{ filing.amount_sold|floatformat:2|intcomma }}{% else %}Not reported{% endif %}</dd>
+    <dt>Remaining (USD)</dt><dd>{% if filing.remaining_indefinite %}Indefinite{% elif filing.remaining_amount != None %}${{ filing.remaining_amount|floatformat:2|intcomma }}{% else %}Not reported{% endif %}</dd>
+    <dt>Investors</dt><dd>{% if filing.investors != None %}{{ filing.investors|intcomma }}{% else %}Not reported{% endif %}</dd>
+    <dt>Minimum investment (USD)</dt><dd>{% if filing.minimum_investment != None %}${{ filing.minimum_investment|floatformat:2|intcomma }}{% else %}Not reported{% endif %}</dd>
+    <dt>First sale</dt><dd>{{ filing.first_sale|date:'M j, Y'|default:'Not reported / not yet occurred' }}</dd>
+    <dt>Industry / fund type</dt><dd>{{ filing.details.industry|default:'Not reported' }}{% if filing.details.fund_type %} · {{ filing.details.fund_type }}{% endif %}</dd>
+  </dl>
+  <details><summary class="cole-meta" style="cursor:pointer">Issuer details and filing context</summary><dl class="cole-details"><dt>Issuer address reported in filing</dt><dd>{{ filing.details.issuer_address.street1 }} {{ filing.details.issuer_address.street2 }}<br>{{ filing.details.issuer_address.city }} {{ filing.details.issuer_address.stateOrCountry }} {{ filing.details.issuer_address.zipCode }}</dd><dt>Jurisdiction</dt><dd>{{ filing.details.jurisdiction|default:'Not reported' }}</dd><dt>Entity type</dt><dd>{{ filing.details.entity_type|default:'Not reported' }}</dd><dt>Reported revenue range</dt><dd>{{ filing.details.revenue_range|default:'Not reported' }}</dd><dt>Reported net asset value range</dt><dd>{{ filing.details.net_asset_value_range|default:'Not reported' }}</dd><dt>Exemption codes</dt><dd>{{ filing.details.exemptions|join:', '|default:'Not reported' }}</dd><dt>Accession</dt><dd>{{ filing.activity.external_id }}</dd>{% if filing.previous_accession %}<dt>Amends accession</dt><dd>{{ filing.previous_accession }}</dd>{% endif %}</dl>{% if filing.details.sales_clarification %}<p>{{ filing.details.sales_clarification }}</p>{% endif %}</details>
+  <p class="cole-meta">Offering amounts describe securities offered and sold. They are not company valuation, annual revenue, or assets under management. Amendments may restate earlier totals.</p>
+  <a href="{{ filing.source_url }}" target="_blank" rel="noopener noreferrer">Original SEC Form D</a>
+</article>

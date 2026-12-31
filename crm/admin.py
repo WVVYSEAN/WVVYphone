@@ -19,9 +19,9 @@ class WorkspaceMembershipAdmin(admin.ModelAdmin):
 
 @admin.register(Contact)
 class ContactAdmin(admin.ModelAdmin):
-    list_display  = ('name', 'workspace', 'company', 'role', 'email', 'industry', 'source', 'relationship_owner', 'stage')
+    list_display  = ('name', 'workspace', 'company', 'role', 'email', 'industry', 'source', 'import_name', 'relationship_owner', 'stage')
     list_filter   = ('stage', 'source', 'industry', 'workspace')
-    search_fields = ('name', 'company', 'email', 'role')
+    search_fields = ('name', 'company', 'email', 'role', 'import_name')
 
 
 @admin.register(Company)

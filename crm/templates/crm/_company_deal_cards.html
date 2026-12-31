@@ -1,0 +1,9 @@
+{% for deal in deal_page %}
+<article class="cole-deal-card">
+  <span class="cole-chip cole-deal-status {{ deal.status }}">{{ deal.get_status_display }}{% if deal.status == 'possible' %} &middot; Needs review{% endif %}</span>
+  <h2 style="margin-top:16px">{{ deal.target }}</h2>
+  <p class="cole-muted" style="margin-top:8px">Buyer: {{ deal.buyer }}</p>
+  <div class="cole-deal-facts">{% if deal.reported_value %}<span>Disclosed value: {{ deal.reported_value }}</span>{% endif %}{% if deal.announced_on %}<span>Announced: {{ deal.announced_on|date:'M j, Y' }}</span>{% endif %}{% if deal.completed_on %}<span>Completed: {{ deal.completed_on|date:'M j, Y' }}</span>{% endif %}<span>Latest filing: {{ deal.last_filing_date|date:'M j, Y' }}</span></div>
+  <details><summary style="cursor:pointer;text-decoration:underline">Supporting filings and evidence</summary>{% for evidence in deal.evidence.all %}<div style="padding:16px 0;border-bottom:1px solid #eae2dd"><p><strong>{{ evidence.get_status_display }}</strong> &middot; {{ evidence.activity.filing_date|date:'M j, Y' }}</p><blockquote class="cole-deal-evidence">{{ evidence.quote }}</blockquote><a class="cole-meta" href="{{ evidence.activity.document_url }}" target="_blank" rel="noopener noreferrer">Read original SEC document &rarr;</a></div>{% endfor %}</details>
+</article>
+{% empty %}<div class="cole-empty"><h2>{% if kind == 'stakes' %}No stake investments detected yet{% else %}No acquisition events detected yet{% endif %}</h2><p>Results appear when filing text identifies a buyer, target, and supporting evidence. This view does not establish that no deals occurred.</p></div>{% endfor %}

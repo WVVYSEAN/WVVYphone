@@ -1,0 +1,49 @@
+{% extends 'crm/base.html' %}
+{% load static %}
+{% block title %}Domain Warming — WVVYReach{% endblock %}
+{% block extra_head %}
+<link rel="stylesheet" href="{% static 'crm/campaign-dashboard.css' %}">
+<link rel="stylesheet" href="{% static 'crm/warming.css' %}">
+{% endblock %}
+{% block content %}
+<main class="campaign-dashboard warming-page">
+  <header class="overview-heading">
+    <div><p class="eyebrow">Build trust. Grow your reach.</p><h1>Domain Warming</h1>
+    <p class="overview-subtitle">Grow sending volume with a clear view of your domain’s health.</p></div>
+    <a class="wvvy-btn-ghost" href="/">Campaign overview ↗</a>
+  </header>
+  <p id="warming-error" role="alert" hidden></p>
+  <section class="overview-panel warming-summary" aria-labelledby="sending-title">
+    <div class="panel-heading"><div><p class="eyebrow">Today’s sending budget</p><h2 id="sending-title">A steady pace. A stronger reputation.</h2></div><span id="warming-status" class="warming-badge"></span></div>
+    <div class="warming-stats">
+      <div><p>Sent today</p><strong id="warming-sent"></strong><span id="warming-remaining"></span></div>
+      <div><p>Daily cap</p><strong id="warming-cap"></strong><span>Shared across all campaigns</span></div>
+      <div><p>Current stage</p><strong id="warming-stage"></strong><span id="warming-days"></span></div>
+      <div><p>Next step</p><strong id="warming-next"></strong><span id="warming-date"></span></div>
+    </div>
+    <div class="warming-budget-track"><div id="warming-budget"></div></div>
+    <p class="stat-note">The warming cap is a ceiling for the whole workspace. Each campaign’s daily limit still applies.</p>
+  </section>
+  <section class="overview-panel warming-ramp" aria-labelledby="ramp-title">
+    <div class="panel-heading"><div><p class="eyebrow">Your path to full volume</p><h2 id="ramp-title">Sending ramp</h2></div>{% if can_manage_warming %}<button id="warming-toggle" class="wvvy-btn-ghost" type="button"></button>{% else %}<span class="stat-note">Managed by workspace admins</span>{% endif %}</div>
+    <p id="warming-explanation" class="stat-note"></p>
+    <ol id="warming-ladder" class="warming-ladder" aria-label="Daily sending cap by stage"></ol>
+    <p id="warming-note" class="warming-notice" role="status"></p>
+  </section>
+  <div class="warming-bottom">
+    <section class="overview-panel" aria-labelledby="health-title">
+      <div class="panel-heading"><div><p class="eyebrow">Signals that guide the ramp</p><h2 id="health-title">Sending health</h2></div></div>
+      <label class="warming-filter" for="warming-campaign">View health for <select id="warming-campaign"><option value="all">All campaigns</option></select></label>
+      <p id="warming-scope" class="stat-note"></p>
+      <div id="warming-health" class="warming-health"></div>
+    </section>
+    <section class="overview-panel" aria-labelledby="decisions-title">
+      <div class="panel-heading"><div><p class="eyebrow">Every adjustment, explained</p><h2 id="decisions-title">Recent decisions</h2></div></div>
+      <div id="warming-events"></div>
+    </section>
+  </div>
+  <footer class="overview-footer"><span>WVVYReach / Domain reputation</span><a href="/settings/">Sending settings ↗</a></footer>
+</main>
+{{ warming_data|json_script:'warming-data' }}
+<script src="{% static 'crm/warming.js' %}" defer></script>
+{% endblock %}

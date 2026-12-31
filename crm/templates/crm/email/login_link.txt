@@ -1,0 +1,16 @@
+{% comment %}
+The plain-text half of the sign-in email.
+
+Not a formality: some corporate gateways strip HTML outright, and this is the copy
+that has to carry the link on its own when that happens. The URL sits on its own
+line, unindented and unpunctuated, because mail clients auto-link by scanning for
+whitespace-delimited runs and will happily swallow a trailing full stop into the
+address.
+{% endcomment %}Here's your sign-in link for WVVYReach.
+
+{{ link }}
+
+It works once, and only for the next {{ minutes }} minutes.
+
+If you didn't ask to sign in, you can ignore this email — nobody can use the link
+but you, and it expires on its own.

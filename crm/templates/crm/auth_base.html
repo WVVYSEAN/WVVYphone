@@ -1,0 +1,406 @@
+{% comment %}
+The chrome shared by every page someone sees before they have a session: the login
+form, the "check your inbox" screen, and the page an emailed link lands on.
+
+It does not extend base.html, because base.html's nav assumes a user and a
+workspace, and none of these pages have either. Extracted out of login.html when
+the second and third of them appeared rather than copying the stylesheet three
+times, which is how the three would have started to look like different products.
+{% endcomment %}
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  {% comment %}
+  Sign-in links carry their token in the path, so keep it out of any Referer:
+  strict-origin sends only the scheme and host, never the path, to anywhere.
+
+  Deliberately not no-referrer, which looks stricter and breaks the sign-in button.
+  Per Fetch, no-referrer is the one policy that also serialises the `Origin` header
+  of a non-GET request as `null`, and Django's CSRF check compares Origin against
+  CSRF_TRUSTED_ORIGINS — so every POST from these pages is rejected with "Origin
+  checking failed". strict-origin protects the token just as well and leaves Origin
+  intact.
+  {% endcomment %}
+  <meta name="referrer" content="strict-origin" />
+  <title>{% block title %}Sign In{% endblock %} — WVVYReach</title>
+  <link rel="icon" type="image/svg+xml" href="{% static 'crm/brand-favicon.svg' %}" />
+  <link rel="shortcut icon" type="image/png" href="{% static 'crm/brand-favicon.png' %}" />
+  <link rel="apple-touch-icon" href="{% static 'crm/brand-favicon.png' %}" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500;600;700;800&family=JetBrains+Mono:wght@300;400;500&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg-page:    #0f1117;
+      --bg-card:    #1c1e28;
+      --bg-overlay: #22253a;
+      --bg-hover:   #2a2d3e;
+      --border-subtle:  rgba(255,255,255,0.04);
+      --border-default: rgba(255,255,255,0.10);
+      --cyan:       #00e8c8;
+      --cyan-glow:  rgba(0,232,200,0.20);
+      --cyan-ghost: rgba(0,232,200,0.10);
+      --violet:     #8b5cf6;
+      --text-primary:   #eeeef5;
+      --text-secondary: #9899b0;
+      --text-tertiary:  #5a5b72;
+      --rose:       #fb7185;
+      --rose-ghost: rgba(251,113,133,0.10);
+      --rose-border: rgba(251,113,133,0.25);
+    }
+
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: 'Syne', -apple-system, sans-serif;
+      background-color: var(--bg-page);
+      color: var(--text-secondary);
+      min-height: 100vh;
+      overflow: hidden;
+      position: relative;
+      -webkit-font-smoothing: antialiased;
+
+      /* Dot grid */
+      background-image: radial-gradient(circle, rgba(255,255,255,0.055) 1.5px, transparent 1.5px);
+      background-size: 28px 28px;
+    }
+
+    /* Vignette */
+    body::before {
+      content: '';
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 0;
+      background: radial-gradient(ellipse 100% 80% at 50% 50%, transparent 30%, rgba(15,17,23,0.7) 100%);
+    }
+
+    /* Ambient glow */
+    body::after {
+      content: '';
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 0;
+      background:
+        radial-gradient(ellipse 50% 40% at 20% 20%, rgba(0,232,200,0.06) 0%, transparent 60%),
+        radial-gradient(ellipse 40% 50% at 80% 80%, rgba(139,92,246,0.07) 0%, transparent 60%);
+    }
+
+    .blurred-bg {
+      position: absolute;
+      inset: 0;
+      z-index: 1;
+      filter: blur(12px);
+      transform: scale(1.06);
+      pointer-events: none;
+      user-select: none;
+      opacity: 0.35;
+    }
+
+    .bg-overlay {
+      position: absolute;
+      inset: 0;
+      z-index: 2;
+      background: rgba(15,17,23,0.65);
+    }
+
+    .login-wrap {
+      position: absolute;
+      inset: 0;
+      z-index: 3;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 1.5rem;
+      overflow-y: auto;
+    }
+
+    .login-card {
+      width: 100%;
+      max-width: 360px;
+      background: var(--bg-overlay);
+      border: 1px solid var(--border-default);
+      border-radius: 1.25rem;
+      box-shadow:
+        0 32px 80px rgba(0,0,0,0.6),
+        0 0 0 1px var(--border-subtle),
+        inset 0 1px 0 rgba(255,255,255,0.05);
+      overflow: hidden;
+      text-align: center;
+    }
+
+    /* Cyan-violet top accent */
+    .login-card-accent {
+      height: 2px;
+      background: linear-gradient(90deg, transparent 0%, var(--cyan) 40%, var(--violet) 70%, transparent 100%);
+      opacity: 0.65;
+    }
+
+    .login-card-body {
+      padding: 2.25rem 2rem 2rem;
+    }
+
+    .login-logo {
+      font-size: 1.5rem;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      line-height: 1;
+      margin-bottom: 0.375rem;
+    }
+    .login-logo .accent { color: var(--cyan); text-shadow: 0 0 24px var(--cyan-glow); }
+
+    .login-subtitle {
+      font-size: 0.8125rem;
+      color: var(--text-tertiary);
+      margin-bottom: 2rem;
+      letter-spacing: 0.02em;
+    }
+
+    .error-box {
+      margin-bottom: 1.25rem;
+      padding: 0.75rem 1rem;
+      border-radius: 0.625rem;
+      background: var(--rose-ghost);
+      border: 1px solid var(--rose-border);
+      color: var(--rose);
+      font-size: 0.8125rem;
+      text-align: left;
+      line-height: 1.5;
+    }
+
+    /* Provider buttons. The white one is Google's, per their brand guidance; the
+       dark one is Microsoft's, per theirs. */
+    .sso-btn {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.75rem;
+      width: 100%;
+      font-family: 'Syne', sans-serif;
+      font-weight: 700;
+      font-size: 0.875rem;
+      letter-spacing: 0.01em;
+      padding: 0.75rem 1.25rem;
+      border-radius: 0.75rem;
+      border: none;
+      cursor: pointer;
+      text-decoration: none;
+      transition: background 120ms ease, box-shadow 120ms ease, transform 120ms ease;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.3);
+    }
+    .sso-btn:hover {
+      box-shadow: 0 4px 20px rgba(0,0,0,0.4);
+      transform: translateY(-1px);
+    }
+    .sso-btn:active { transform: scale(0.98); }
+
+    .sso-btn.google { background: rgba(255,255,255,0.95); color: #1a1a2e; }
+    .sso-btn.google:hover { background: #ffffff; }
+
+    .sso-btn.microsoft {
+      background: #2f2f2f;
+      color: #ffffff;
+      border: 1px solid rgba(255,255,255,0.16);
+    }
+    .sso-btn.microsoft:hover { background: #3a3a3a; }
+
+    .sso-stack { display: flex; flex-direction: column; gap: 0.625rem; }
+
+    .divider {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      margin: 1.25rem 0;
+      color: var(--text-tertiary);
+      font-size: 0.6875rem;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+    }
+    .divider::before, .divider::after {
+      content: '';
+      flex: 1;
+      height: 1px;
+      background: var(--border-default);
+    }
+
+    .field {
+      width: 100%;
+      background: rgba(15,17,23,0.7);
+      border: 1px solid var(--border-default);
+      border-radius: 0.75rem;
+      color: var(--text-primary);
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 0.8125rem;
+      padding: 0.75rem 1rem;
+      margin-bottom: 0.625rem;
+      transition: border-color 120ms ease, box-shadow 120ms ease;
+    }
+    .field::placeholder { color: var(--text-tertiary); }
+    .field:focus {
+      outline: none;
+      border-color: var(--cyan);
+      box-shadow: 0 0 0 3px var(--cyan-ghost);
+    }
+
+    .link-btn {
+      width: 100%;
+      background: var(--cyan-ghost);
+      color: var(--cyan);
+      border: 1px solid rgba(0,232,200,0.3);
+      border-radius: 0.75rem;
+      font-family: 'Syne', sans-serif;
+      font-weight: 700;
+      font-size: 0.875rem;
+      padding: 0.75rem 1.25rem;
+      cursor: pointer;
+      transition: background 120ms ease, transform 120ms ease;
+    }
+    .link-btn:hover { background: rgba(0,232,200,0.18); transform: translateY(-1px); }
+    .link-btn:active { transform: scale(0.98); }
+
+    .primary-btn {
+      width: 100%;
+      background: var(--cyan);
+      color: #08131a;
+      border: none;
+      border-radius: 0.75rem;
+      font-family: 'Syne', sans-serif;
+      font-weight: 800;
+      font-size: 0.9375rem;
+      padding: 0.8125rem 1.25rem;
+      cursor: pointer;
+      box-shadow: 0 4px 24px var(--cyan-glow);
+      transition: transform 120ms ease, box-shadow 120ms ease;
+    }
+    .primary-btn:hover { transform: translateY(-1px); box-shadow: 0 8px 32px var(--cyan-glow); }
+    .primary-btn:active { transform: scale(0.98); }
+
+    .body-copy {
+      font-size: 0.8125rem;
+      line-height: 1.6;
+      color: var(--text-secondary);
+      margin-bottom: 1.5rem;
+    }
+    .body-copy strong { color: var(--text-primary); font-weight: 600; }
+
+    .mono-email {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 0.8125rem;
+      color: var(--cyan);
+      word-break: break-all;
+    }
+
+    .icon-badge {
+      width: 44px;
+      height: 44px;
+      margin: 0 auto 1.25rem;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--cyan-ghost);
+      border: 1px solid rgba(0,232,200,0.25);
+    }
+
+    .login-footer {
+      font-size: 0.6875rem;
+      color: var(--text-tertiary);
+      margin-top: 1.5rem;
+      letter-spacing: 0.04em;
+    }
+    .login-footer a { color: var(--text-secondary); text-decoration: underline; }
+
+    /* Fake app chrome for blurred bg */
+    .fake-nav {
+      background: rgba(22,24,32,0.9);
+      border-bottom: 1px solid rgba(255,255,255,0.06);
+      padding: 1rem 1.5rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .fake-pill {
+      height: 10px;
+      background: rgba(255,255,255,0.08);
+      border-radius: 99px;
+    }
+    .fake-card {
+      background: rgba(28,30,40,0.9);
+      border: 1px solid rgba(255,255,255,0.08);
+      border-radius: 12px;
+      padding: 1rem;
+    }
+    .fake-bar {
+      height: 9px;
+      background: rgba(255,255,255,0.07);
+      border-radius: 99px;
+    }
+    .fake-row {
+      height: 38px;
+      background: rgba(22,24,32,0.9);
+      border: 1px solid rgba(255,255,255,0.05);
+      border-radius: 8px;
+    }
+  </style>
+  <link rel="stylesheet" href="{% static 'crm/studio.css' %}">
+</head>
+<body>
+
+  <!-- Blurred fake-app background -->
+  <div class="blurred-bg">
+    <div class="fake-nav">
+      <div style="display:flex;align-items:center;gap:12px">
+        <div style="font-size:1.1rem;font-weight:800;color:#00e8c8;">WVVY<span style="color:#eeeef5;">Reach</span></div>
+      </div>
+      <div style="display:flex;gap:16px">
+        <div class="fake-pill" style="width:64px;"></div>
+        <div class="fake-pill" style="width:48px;"></div>
+        <div class="fake-pill" style="width:40px;"></div>
+      </div>
+    </div>
+    <div style="padding:1.25rem 1.5rem;display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:12px">
+      {% for _ in "12345" %}
+      <div class="fake-card">
+        <div class="fake-bar" style="width:60%;margin-bottom:10px;"></div>
+        <div class="fake-bar" style="width:40%;height:18px;background:rgba(0,232,200,0.12);"></div>
+      </div>
+      {% endfor %}
+    </div>
+    <div style="padding:0 1.5rem;display:flex;flex-direction:column;gap:8px">
+      <div class="fake-row"></div>
+      {% for _ in "12345" %}
+      <div class="fake-row" style="opacity:{{ forloop.counter|add:3 }}0%;"></div>
+      {% endfor %}
+    </div>
+  </div>
+
+  <!-- Overlay -->
+  <div class="bg-overlay"></div>
+
+  <!-- Card -->
+  <div class="login-wrap">
+    <div class="login-card">
+      <div class="login-card-accent"></div>
+      <div class="login-card-body">
+
+        <div class="login-logo">
+          <span class="accent">WVVY</span><span style="color:var(--text-primary);">Reach</span>
+        </div>
+        <p class="login-subtitle">{% block subtitle %}Sign in to access your CRM{% endblock %}</p>
+
+        {% if error %}
+        <div class="error-box">{{ error }}</div>
+        {% endif %}
+
+        {% block card %}{% endblock %}
+
+      </div>
+    </div>
+  </div>
+
+</body>
+</html>

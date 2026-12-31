@@ -1,10 +1,9 @@
-import base64
 import json
 import logging
+import os
 import requests
-from datetime import date
+from datetime import date, timedelta
 from functools import wraps
-from io import BytesIO
 
 logger = logging.getLogger(__name__)
 
@@ -12,29 +11,54 @@ from django.conf import settings as django_settings
 from django.contrib.auth import login, logout, get_user_model
 from django.contrib.auth.decorators import login_required
 from django.contrib.contenttypes.models import ContentType
-import datetime
-import re
-from django.db.models import Avg, Sum, Count, Case, When, IntegerField, Value, Q
+from django.core.paginator import Paginator
+from django.db import IntegrityError, transaction
+from django.db.models import Avg, Sum, Count, Exists, F, Max, OuterRef, Q, Value, Case, When
+from django.db.models.functions import Length, Reverse, StrIndex, Substr, Trim
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.csrf import csrf_exempt, ensure_csrf_cookie
 from django.views.decorators.http import require_http_methods, require_POST
 
-from .models import (STAGE_META, HEAT_META, CALL_OUTCOME_CHOICES, Contact, Company, Opportunity, TouchPoint,
+from . import authflow as _authflow
+from .models import (MANUAL_SOURCE_CHOICES, STAGE_META, Contact, Company, Opportunity, TouchPoint,
                      HeatSettings, calculate_score, auto_heat, InvitedEmail,
-                     UserProfile, Workspace, WorkspaceMembership,
+                     LoginToken, UserProfile, Workspace, WorkspaceMembership,
                      EmailThread, AICallLog, EmailTemplate, EmailImage,
-                     OutreachAttachment, EmailTemplateAttachment, TaskJob, SavedFilter)
+                     OutreachAttachment, EmailTemplateAttachment, TaskJob,
+                     ContactLogEntry, Campaign, EmailVariant, VariantSend,
+                     DriftVariantEmail, CampaignActivityLog, PdfEmailImport,
+                     ContactList, ListCampaignEnrollment)
 
 MASTER_EMAIL   = django_settings.MASTER_EMAIL
-MASTER_EMAILS  = django_settings.MASTER_EMAILS
-INBOUND_DOMAIN = 'nareosa.resend.app'
+INBOUND_DOMAIN = getattr(django_settings, 'INBOUND_DOMAIN', 'nareosa.resend.app')
 
 
-def _is_master(user_or_email):
-    """True for MASTER_EMAIL and any address listed in MASTER_EMAILS."""
-    email = getattr(user_or_email, 'email', user_or_email) or ''
-    return email.lower() in MASTER_EMAILS
+def _from_address(cfg, profile, default='noreply@wvvy.pro'):
+    """The From address for mail sent on behalf of a workspace.
+
+    The workspace's own address wins, and the sender's personal address is only a
+    fallback. The other way round broke as soon as one person owned two workspaces
+    on different domains: UserProfile is one row per user, so saving Settings in
+    one workspace re-addressed every other workspace's mail, and Resend refused
+    it because each workspace's key may only send from its own domain. Casa By
+    Pend sent nothing from late September to 2026-10-07 this way — every email
+    was addressed from wvvystudio.com on Casa's key. Drip, AI replies and invites already resolved it
+    this way round; this makes outreach, manual and test sends agree.
+    """
+    return cfg.from_email or profile.from_email or default
+
+
+def _reply_address(contact, cfg):
+    """Where a reply to this contact lands.
+
+    Per workspace, because the reply address is the one part of a client's
+    campaign the recipient sees the moment they answer — it should carry their
+    domain rather than ours. Workspaces without a reply domain of their own fall
+    back to the shared inbound one. Matching doesn't care either way: inbound
+    reads the pk out of the `reply+` tag and ignores the domain.
+    """
+    return f'reply+{contact.pk}@{cfg.reply_to_domain or INBOUND_DOMAIN}'
 
 
 def _api_login_required(view_func):
@@ -51,7 +75,7 @@ def _api_login_required(view_func):
 
 def _get_workspace(request):
     """Resolve the active workspace. Returns (workspace, membership) or (None, None)."""
-    is_master = _is_master(request.user)
+    is_master = (_authflow.is_master(request.user.email))
     ws_id = request.session.get('active_workspace_id')
 
     if not ws_id:
@@ -110,7 +134,7 @@ def _api_workspace_required(view_func):
 
 
 def _is_admin(request, membership):
-    return _is_master(request.user) or (membership and membership.role in ('owner', 'admin'))
+    return _authflow.is_master(request.user.email) or (membership and membership.role in ('owner', 'admin'))
 
 
 # ── Auth views ─────────────────────────────────────────────────────────────────
@@ -118,11 +142,22 @@ def _is_admin(request, membership):
 _LOGIN_SCOPES = ['openid', 'email', 'profile']
 
 
+@ensure_csrf_cookie
 def login_page(request):
+    from .dev_auth import local_login_enabled, hosted_login_enabled
     if request.user.is_authenticated:
         return redirect('/')
     error = request.session.pop('login_error', None)
-    return render(request, 'crm/login.html', {'error': error})
+    return render(request, 'crm/login.html', {
+        'error': error,
+        'local_login_enabled': local_login_enabled(request),
+        'hosted_login_enabled': hosted_login_enabled(),
+        # Hide buttons for providers this deployment has no credentials for, so
+        # nobody is offered a route that can only fail.
+        'google_enabled': bool(django_settings.GOOGLE_LOGIN_CLIENT_ID
+                               and django_settings.GOOGLE_LOGIN_CLIENT_SECRET),
+        'microsoft_enabled': _ms_config() is not None,
+    })
 
 
 def google_login(request):
@@ -193,61 +228,410 @@ def google_callback(request):
         name      = user_info.get('name', '').strip()
 
         if not email:
-            request.session['login_error'] = 'Could not retrieve your email from Google.'
-            return redirect('/auth/login/')
+            return _authflow.fail(request, 'Could not retrieve your email from Google.')
 
-        if not _is_master(email) and \
-                not InvitedEmail.objects.filter(email__iexact=email).exists():
-            request.session['login_error'] = "You haven't been invited to access this app."
-            return redirect('/auth/login/')
-
-        User = get_user_model()
-        parts = name.split(' ', 1)
-        user, created = User.objects.get_or_create(
-            username=email,
-            defaults={
-                'email':      email,
-                'first_name': parts[0] if parts else '',
-                'last_name':  parts[1] if len(parts) > 1 else '',
-            },
-        )
-        if not created and user.email != email:
-            user.email = email
-            user.save(update_fields=['email'])
-
-        login(request, user, backend='django.contrib.auth.backends.ModelBackend')
-
-        # Set active workspace
-        if _is_master(user):
-            if not request.session.get('active_workspace_id'):
-                ws = Workspace.objects.filter(owner=user).first()
-                if ws:
-                    request.session['active_workspace_id'] = ws.pk
-            return redirect('/')
-
-        # For first-time logins: auto-create workspace membership from invite record
-        if created:
-            invite_record = InvitedEmail.objects.filter(email__iexact=email).first()
-            if invite_record and invite_record.workspace:
-                WorkspaceMembership.objects.get_or_create(
-                    workspace=invite_record.workspace,
-                    user=user,
-                    defaults={'role': invite_record.role or 'member'},
-                )
-
-        memberships = WorkspaceMembership.objects.filter(user=user)
-        if memberships.count() == 1:
-            request.session['active_workspace_id'] = memberships.first().workspace_id
-            return redirect('/')
-        elif memberships.count() > 1:
-            return redirect('workspace_select')
-        else:
-            request.session['login_error'] = 'You have not been added to any workspace yet — contact the administrator.'
-            return redirect('/auth/login/')
+        return _authflow.complete_login(request, email, name=name, provider='google')
 
     except Exception as e:
         request.session['login_error'] = f'Login failed: {e}'
         return redirect('/auth/login/')
+
+
+# ── Microsoft / Entra sign-in ──────────────────────────────────────────────────
+#
+# Hand-rolled on `requests` rather than pulling in MSAL, for the same reason the
+# Google flow is hand-rolled: the authorization code flow for a confidential client
+# is a redirect and one POST, and a dependency that owns token caching and its own
+# threading model is a lot of surface for that.
+#
+# Identity comes out of the id_token's claims and the signature is not checked,
+# which is correct here and not a shortcut: the token arrives over TLS as the direct
+# response to a call we made to Microsoft's token endpoint, authenticated with our
+# client secret. OpenID Connect Core §3.1.3.7 says that in exactly this case TLS
+# server validation stands in for verifying the signature. The rule that matters is
+# that this must never be done to a token handed to us by a browser.
+
+_MS_SCOPES = 'openid profile email'
+
+
+def _ms_config():
+    """(client_id, client_secret, tenant_id) or None if sign-in isn't configured."""
+    client_id     = (django_settings.MICROSOFT_LOGIN_CLIENT_ID or '').strip()
+    client_secret = (django_settings.MICROSOFT_LOGIN_CLIENT_SECRET or '').strip()
+    tenant        = (django_settings.MICROSOFT_TENANT_ID or '').strip()
+    if not (client_id and client_secret and tenant):
+        return None
+    return client_id, client_secret, tenant
+
+
+def _ms_redirect_uri():
+    return django_settings.SITE_URL.rstrip('/') + '/auth/microsoft/callback/'
+
+
+def _jwt_claims(token):
+    """
+    The claim set from a JWT, without verifying the signature.
+
+    Only safe for a token received directly from a token endpoint over TLS. See the
+    note above this section.
+    """
+    import base64
+
+    parts = (token or '').split('.')
+    if len(parts) < 2:
+        raise ValueError('malformed id_token')
+    payload = parts[1]
+    # JWTs use base64url with the padding stripped; put it back before decoding.
+    payload += '=' * (-len(payload) % 4)
+    return json.loads(base64.urlsafe_b64decode(payload.encode('ascii')))
+
+
+def microsoft_login(request):
+    config = _ms_config()
+    if config is None:
+        return _authflow.fail(
+            request, 'Microsoft login is not configured — contact the administrator.')
+    client_id, _secret, tenant = config
+
+    import base64
+    import hashlib
+    import secrets
+    from urllib.parse import urlencode
+
+    state    = secrets.token_urlsafe(24)
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(
+        hashlib.sha256(verifier.encode('ascii')).digest()
+    ).decode('ascii').rstrip('=')
+
+    request.session['ms_login_state']    = state
+    request.session['ms_code_verifier']  = verifier
+
+    params = {
+        'client_id':             client_id,
+        'response_type':         'code',
+        'redirect_uri':          _ms_redirect_uri(),
+        'response_mode':         'query',
+        'scope':                 _MS_SCOPES,
+        'state':                 state,
+        'code_challenge':        challenge,
+        'code_challenge_method': 'S256',
+        # Without this, a browser already signed into one work account skips the
+        # picker, which is wrong for people who hold two.
+        'prompt':                'select_account',
+    }
+    authorize = f'https://login.microsoftonline.com/{tenant}/oauth2/v2.0/authorize'
+    return redirect(f'{authorize}?{urlencode(params)}')
+
+
+def microsoft_callback(request):
+    import secrets as _secrets
+
+    config = _ms_config()
+    if config is None:
+        return _authflow.fail(
+            request, 'Microsoft login is not configured — contact the administrator.')
+    client_id, client_secret, tenant = config
+
+    if request.GET.get('error'):
+        # Microsoft puts a human-readable reason here when someone declines consent
+        # or an admin policy blocks the app.
+        detail = request.GET.get('error_description') or request.GET['error']
+        return _authflow.fail(request, f'Microsoft sign-in failed: {detail[:300]}')
+
+    expected = request.session.pop('ms_login_state', '')
+    verifier = request.session.pop('ms_code_verifier', '')
+    received = request.GET.get('state', '')
+    if not expected or not _secrets.compare_digest(str(expected), str(received)):
+        return _authflow.fail(
+            request, 'Sign-in could not be verified — please start again.')
+
+    code = request.GET.get('code', '')
+    if not code:
+        return _authflow.fail(request, 'Microsoft did not return an authorization code.')
+
+    try:
+        token_resp = requests.post(
+            f'https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token',
+            data={
+                'client_id':     client_id,
+                'client_secret': client_secret,
+                'code':          code,
+                'redirect_uri':  _ms_redirect_uri(),
+                'grant_type':    'authorization_code',
+                'code_verifier': verifier,
+                'scope':         _MS_SCOPES,
+            },
+            timeout=15,
+        )
+        payload = token_resp.json()
+        if not token_resp.ok:
+            detail = payload.get('error_description') or payload.get('error') or token_resp.text[:200]
+            logger.warning('microsoft auth: token exchange failed — %s', detail)
+            return _authflow.fail(request, f'Microsoft sign-in failed: {str(detail)[:300]}')
+
+        claims = _jwt_claims(payload.get('id_token', ''))
+    except Exception as e:
+        logger.exception('microsoft auth: callback failed')
+        return _authflow.fail(request, f'Microsoft sign-in failed: {e}')
+
+    # The authority above already confines sign-in to one directory, so this is a
+    # second lock on the same door. Worth having: the tenant in the URL is the sort
+    # of thing a later refactor makes configurable per request, and by then this is
+    # the check that still says only one organisation may in.
+    if str(claims.get('tid', '')).lower() != tenant.lower():
+        logger.warning('microsoft auth: rejected tenant %s', claims.get('tid'))
+        return _authflow.fail(
+            request, 'That Microsoft account belongs to a different organisation.')
+
+    # Work accounts carry `email` when the mailbox has one and fall back to the UPN,
+    # which for this tenant is the address either way.
+    email = (claims.get('email') or claims.get('preferred_username') or '').strip().lower()
+    if '@' not in email:
+        return _authflow.fail(request, 'Could not read your email address from Microsoft.')
+
+    return _authflow.complete_login(
+        request, email, name=(claims.get('name') or '').strip(), provider='microsoft')
+
+
+# ── Emailed sign-in links ──────────────────────────────────────────────────────
+
+def _client_ip(request):
+    forwarded = request.META.get('HTTP_X_FORWARDED_FOR', '')
+    if forwarded:
+        # Railway's proxy appends; the original client is first.
+        return forwarded.split(',')[0].strip()
+    return request.META.get('REMOTE_ADDR') or None
+
+
+def _auth_mail_credentials(email, workspace=None):
+    """
+    (api_key, from_address) for account mail — sign-in links and invites — or
+    (None, from_address) when nothing is configured.
+
+    Prefers the system key so this mail does not depend on a client having pasted
+    theirs, then falls back to a workspace's key so the feature works before
+    AUTH_RESEND_API_KEY is set anywhere.
+
+    @param workspace: the workspace to borrow a key from when there is no system key.
+                      Callers who already know it should pass it; without one the
+                      invite list is searched for the address instead, which is all a
+                      sign-in link has to go on.
+    """
+    from_addr = django_settings.AUTH_FROM_EMAIL
+    key = (django_settings.AUTH_RESEND_API_KEY or '').strip()
+    if key:
+        return key, from_addr
+
+    if workspace is None:
+        invite = (InvitedEmail.objects.filter(email__iexact=email)
+                  .select_related('workspace').first())
+        workspace = invite.workspace if (invite and invite.workspace_id) else None
+
+    if workspace is not None:
+        cfg = HeatSettings.objects.filter(workspace=workspace).first()
+        if cfg and cfg.resend_api_key:
+            logger.info('account mail: falling back to workspace Resend key for %s', email)
+            return cfg.resend_api_key, from_addr
+
+    return None, from_addr
+
+
+def _clean_address(raw):
+    """
+    Pull a bare, lower-cased address out of whatever was pasted in, or '' if it isn't
+    one.
+
+    parseaddr rather than strip(), because people paste out of a mail client and arrive
+    with 'Pablo <pablo@example.com>' or a stray angle bracket. The old code only
+    stripped whitespace, which is how the invite list ended up holding a row for
+    '<pablo@pendholdings.com' — an address no login can ever match, sitting in the UI
+    looking like a valid pending invite.
+    """
+    from email.utils import parseaddr
+
+    _, addr = parseaddr((raw or '').strip())
+    addr = addr.strip().lower()
+
+    # parseaddr is lenient by design and will hand back things that are not addresses,
+    # so the shape still has to be checked.
+    if addr.count('@') != 1:
+        return ''
+    local, _, domain = addr.partition('@')
+    if not local or '.' not in domain or domain.startswith('.') or domain.endswith('.'):
+        return ''
+    if any(c.isspace() for c in addr) or any(c in addr for c in '<>,;"()[]\\'):
+        return ''
+    return addr
+
+
+def _invite_parts(email, workspace, role, inviter):
+    """(subject, html, text) for a workspace invite."""
+    from django.template.loader import render_to_string
+
+    context = {
+        'email':          email,
+        'workspace_name': workspace.name,
+        'role':           role,
+        'inviter':        inviter,
+        'login_url':      django_settings.SITE_URL.rstrip('/') + '/auth/login/',
+        # Only worth suggesting the Google button where Google sign-in is actually
+        # configured, and only to addresses that might plausibly be Google accounts.
+        'google_hint':    bool(django_settings.GOOGLE_LOGIN_CLIENT_ID),
+    }
+    return (
+        f"You've been added to {workspace.name} on WVVYReach",
+        render_to_string('crm/email/workspace_invite.html', context),
+        render_to_string('crm/email/workspace_invite.txt', context).strip() + '\n',
+    )
+
+
+def _send_workspace_invite(email, workspace, role, inviter):
+    """
+    Mail one invite. Returns '' on success or a message fit to show the admin.
+
+    Never raises: an invite that was recorded but not delivered is still a working
+    invite, so the API call should succeed. It must not do so *quietly* though, which
+    is what the previous `except Exception: pass` did — the admin was told "Invitation
+    sent" whether or not anything left the building.
+    """
+    from .services import resend as _resend
+
+    inviter_name = (getattr(inviter, 'email', '') or getattr(inviter, 'username', '')
+                    or 'an administrator')
+
+    # The system sender, not the workspace's. This workspace sends campaigns as
+    # "Nicholas D <Nicholas.D@e.pendholdings.com>"; an unexpected sign-in invitation
+    # from a salesperson's marketing address is exactly what a phishing attempt looks
+    # like, and it is the wrong domain's reputation to spend on account mail.
+    api_key, from_addr = _auth_mail_credentials(email, workspace=workspace)
+    if not api_key:
+        logger.warning('invite: no Resend key available for %s', email)
+        return (f'{email} was added, but no email could be sent — no Resend API key is '
+                f'configured. Send them the sign-in link manually.')
+
+    subject, html, text = _invite_parts(email, workspace, role, inviter_name)
+    try:
+        _resend.send(api_key, from_addr=from_addr, to=[email],
+                     subject=subject, text=text, html=html)
+    except Exception as exc:
+        logger.warning('invite: could not mail %s: %s', email, exc)
+        return (f'{email} was added, but the invitation email failed to send '
+                f'({exc}). Check the address and try again.')
+
+    logger.info('invite: mailed %s for workspace %s as %s', email, workspace.pk, role)
+    return ''
+
+
+def _login_link_parts(link, minutes):
+    """(subject, html, text) for a sign-in email. Split out so tests can read it."""
+    from django.template.loader import render_to_string
+
+    context = {'link': link, 'minutes': minutes}
+    return (
+        'Your WVVYReach sign-in link',
+        render_to_string('crm/email/login_link.html', context),
+        # Django keeps the template's trailing newline; mail bodies read better without.
+        render_to_string('crm/email/login_link.txt', context).strip() + '\n',
+    )
+
+
+def _send_login_link(email, link, minutes):
+    """Mail one sign-in link. Raises on failure so the caller can log it."""
+    from .services import resend as _resend
+
+    api_key, from_addr = _auth_mail_credentials(email)
+    if not api_key:
+        raise RuntimeError('no Resend API key available for login mail')
+
+    subject, html, text = _login_link_parts(link, minutes)
+    _resend.send(
+        api_key,
+        from_addr = from_addr,
+        to        = [email],
+        subject   = subject,
+        text      = text,
+        html      = html,
+        # No tags. Resend turns them into tracking, and a click tracker rewrites the
+        # URL through a redirect — one more hop between a single-use token and the
+        # person trying to spend it, and one more thing for a scanner to follow.
+    )
+
+
+@require_POST
+def magic_link_request(request):
+    """
+    Take an address and, if it has been invited, mail it a sign-in link.
+
+    The response does not say whether the address was invited, or whether the mail
+    actually went out — both answers would turn this form into a way to test which
+    addresses have accounts. A missing Resend key is reported plainly, because that
+    failure is the same for every address and so reveals nothing.
+    """
+    from django.utils import timezone
+
+    email = (request.POST.get('email') or '').strip().lower()
+    if '@' not in email or len(email) > 254:
+        return render(request, 'crm/login.html',
+                      {'error': 'Enter a valid email address.', 'email': email})
+
+    minutes = django_settings.MAGIC_LINK_TTL_MINUTES
+    sent_page = render(request, 'crm/magic_link_sent.html',
+                       {'email': email, 'minutes': minutes})
+
+    if not _authflow.is_allowed(email):
+        logger.info('magic link: ignored request for uninvited %s', email)
+        return sent_page
+
+    recent = LoginToken.objects.filter(
+        email=email, created_at__gte=timezone.now() - timedelta(hours=1)
+    ).count()
+    if recent >= django_settings.MAGIC_LINK_MAX_PER_HOUR:
+        logger.warning('magic link: rate limited %s (%s in the last hour)', email, recent)
+        return sent_page
+
+    if not _auth_mail_credentials(email)[0]:
+        return render(request, 'crm/login.html', {
+            'error': 'Email sign-in is not configured — contact the administrator.',
+            'email': email,
+        })
+
+    token, raw = LoginToken.issue(email, ttl_minutes=minutes, ip=_client_ip(request))
+    link = django_settings.SITE_URL.rstrip('/') + f'/auth/link/{raw}/'
+    try:
+        _send_login_link(email, link, minutes)
+    except Exception:
+        # Delete rather than leave a live token nobody received.
+        token.delete()
+        logger.exception('magic link: send failed for %s', email)
+
+    return sent_page
+
+
+@ensure_csrf_cookie
+@require_http_methods(['GET', 'POST'])
+def magic_link_confirm(request, token):
+    """
+    Land a sign-in link, then spend it on POST.
+
+    GET only looks: mail security scanners fetch links before their recipient does,
+    and Microsoft 365 Safe Links — which is what this client's mail runs behind —
+    is one of them. Signing in on GET would mean the scanner consumed the token and
+    the person clicking got an error, so the button on this page does it.
+    """
+    live = LoginToken.find_live(token)
+
+    if request.method == 'GET':
+        if live is None:
+            return render(request, 'crm/magic_link_confirm.html', {'expired': True}, status=410)
+        return render(request, 'crm/magic_link_confirm.html',
+                      {'email': live.email, 'token': token})
+
+    if live is None:
+        return render(request, 'crm/magic_link_confirm.html', {'expired': True}, status=410)
+
+    live.spend()
+    return _authflow.complete_login(request, live.email, provider='link')
 
 
 @require_POST
@@ -260,7 +644,7 @@ def logout_view(request):
 
 @login_required
 def workspace_select(request):
-    is_master = _is_master(request.user)
+    is_master = (_authflow.is_master(request.user.email))
     if is_master:
         workspaces = Workspace.objects.all().order_by('name').select_related('owner').annotate(
             member_count=Count('memberships')
@@ -294,7 +678,7 @@ def workspace_switch(request):
     except (Workspace.DoesNotExist, TypeError, ValueError):
         return JsonResponse({'error': 'Workspace not found'}, status=404)
 
-    is_master = _is_master(request.user)
+    is_master = (_authflow.is_master(request.user.email))
     if not is_master and not WorkspaceMembership.objects.filter(workspace=ws, user=request.user).exists():
         return JsonResponse({'error': 'Not a member of this workspace'}, status=403)
 
@@ -312,14 +696,7 @@ def _add_workspace_members(ws, emails, role):
     """Ensure each email is in InvitedEmail and has a WorkspaceMembership for ws."""
     User = get_user_model()
     for email in emails:
-        invite, _ = InvitedEmail.objects.get_or_create(email=email)
-        # Point the invite at this workspace so that a first-time login creates
-        # the membership — google_callback only does that when the invite
-        # record carries a workspace.
-        if invite.workspace_id is None:
-            invite.workspace = ws
-            invite.role = role
-            invite.save(update_fields=['workspace', 'role'])
+        InvitedEmail.objects.get_or_create(email=email)
         user_qs = User.objects.filter(username=email)
         if user_qs.exists():
             mem, created = WorkspaceMembership.objects.get_or_create(
@@ -330,146 +707,47 @@ def _add_workspace_members(ws, emails, role):
                 mem.save(update_fields=['role'])
 
 
-def _logo_to_dataurl(file_obj, max_px=256):
-    from PIL import Image
-    img = Image.open(file_obj)
-    img.thumbnail((max_px, max_px), Image.LANCZOS)
-    if img.mode not in ('RGB', 'RGBA'):
-        img = img.convert('RGBA')
-    buf = BytesIO()
-    img.save(buf, format='PNG', optimize=True)
-    b64 = base64.b64encode(buf.getvalue()).decode('ascii')
-    return f'data:image/png;base64,{b64}'
-
-
-def _clone_workspace_settings(source_ws, target_ws):
-    """
-    Copy a source workspace's HeatSettings and email template library onto a
-    newly provisioned workspace so it launches with working API keys, outreach
-    copy and AI config instead of blank defaults.
-    """
-    source_cfg = HeatSettings.get_for_workspace(source_ws)
-    skip = {'id', 'workspace'}
-    values = {f.name: getattr(source_cfg, f.name)
-              for f in HeatSettings._meta.fields if f.name not in skip}
-    HeatSettings.objects.update_or_create(workspace=target_ws, defaults=values)
-
-    for tpl in source_ws.email_templates.all():
-        EmailTemplate.objects.create(
-            workspace=target_ws, name=tpl.name, subject=tpl.subject,
-            body=tpl.body, is_default=tpl.is_default,
-        )
-
-
-def _provision_workspace(*, actor, name, owner_email, admin_emails=(),
-                         member_emails=(), logo=None, copy_settings_from=None):
-    """
-    Create a workspace with its owner, team and configuration.
-
-    Shared by the /workspaces/create/ page and the Settings provisioning panel.
-    Raises ValueError for invalid input. Returns the new Workspace.
-    """
-    name = (name or '').strip()
-    owner_email = (owner_email or '').strip().lower()
-    if not name:
-        raise ValueError('Company name is required')
-    if not owner_email or '@' not in owner_email:
-        raise ValueError('Owner email is required')
-    if Workspace.objects.filter(name__iexact=name).exists():
-        raise ValueError(f'A company named "{name}" already exists')
-
-    User = get_user_model()
-    owner, _ = User.objects.get_or_create(
-        username=owner_email, defaults={'email': owner_email}
-    )
-    InvitedEmail.objects.get_or_create(email=owner_email)
-
-    ws = Workspace.objects.create(
-        name=name, owner=owner,
-        logo=_logo_to_dataurl(logo) if logo else '',
-    )
-    WorkspaceMembership.objects.get_or_create(
-        workspace=ws, user=owner, defaults={'role': 'owner'}
-    )
-
-    # Always add the provisioning master as owner-level member too
-    if not _is_master(owner_email):
-        WorkspaceMembership.objects.get_or_create(
-            workspace=ws, user=actor, defaults={'role': 'owner'}
-        )
-
-    if copy_settings_from is not None:
-        _clone_workspace_settings(copy_settings_from, ws)
-    else:
-        HeatSettings.objects.get_or_create(workspace=ws)
-
-    _add_workspace_members(ws, admin_emails, 'admin')
-    _add_workspace_members(ws, member_emails, 'member')
-    return ws
-
-
-def _resolve_copy_source(raw_id):
-    """Map a submitted 'copy settings from' workspace id to a Workspace or None."""
-    if not raw_id:
-        return None
-    try:
-        return Workspace.objects.get(pk=int(raw_id))
-    except (Workspace.DoesNotExist, TypeError, ValueError):
-        return None
-
-
 @login_required
 def workspace_create(request):
-    if not _is_master(request.user):
+    if not _authflow.is_master(request.user.email):
         raise Http404
 
-    workspaces = Workspace.objects.order_by('name')
-
     if request.method == 'POST':
-        try:
-            ws = _provision_workspace(
-                actor=request.user,
-                name=request.POST.get('name', ''),
-                owner_email=request.POST.get('owner_email', ''),
-                admin_emails=_parse_emails(request.POST.get('admin_emails', '')),
-                member_emails=_parse_emails(request.POST.get('member_emails', '')),
-                logo=request.FILES.get('logo'),
-                copy_settings_from=_resolve_copy_source(request.POST.get('copy_settings_from')),
+        name         = request.POST.get('name', '').strip()
+        logo         = request.FILES.get('logo')
+        owner_email  = request.POST.get('owner_email', '').strip().lower()
+        admin_emails = _parse_emails(request.POST.get('admin_emails', ''))
+        member_emails = _parse_emails(request.POST.get('member_emails', ''))
+
+        if not name:
+            return render(request, 'crm/workspace_create.html', {'error': 'Name is required'})
+        if not owner_email or '@' not in owner_email:
+            return render(request, 'crm/workspace_create.html', {'error': 'Owner email is required'})
+
+        # Get or create the owner user
+        User  = get_user_model()
+        owner, _ = User.objects.get_or_create(
+            username=owner_email, defaults={'email': owner_email}
+        )
+        InvitedEmail.objects.get_or_create(email=owner_email)
+
+        ws = Workspace.objects.create(name=name, owner=owner, logo=logo or None)
+        WorkspaceMembership.objects.create(workspace=ws, user=owner, role='owner')
+
+        # Always add master as owner-level member too
+        if owner_email != MASTER_EMAIL:
+            WorkspaceMembership.objects.get_or_create(
+                workspace=ws, user=request.user, defaults={'role': 'owner'}
             )
-        except ValueError as e:
-            return render(request, 'crm/workspace_create.html',
-                          {'error': str(e), 'workspaces': workspaces})
+
+        HeatSettings.objects.create(workspace=ws)
+        _add_workspace_members(ws, admin_emails, 'admin')
+        _add_workspace_members(ws, member_emails, 'member')
 
         request.session['active_workspace_id'] = ws.pk
         return redirect('dashboard')
 
-    return render(request, 'crm/workspace_create.html', {'workspaces': workspaces})
-
-
-@_api_login_required
-@require_POST
-def workspace_provision(request):
-    """JSON provisioning endpoint backing the Settings → Companies panel."""
-    if not _is_master(request.user):
-        return JsonResponse({'error': 'Insufficient permissions'}, status=403)
-
-    data = json.loads(request.body)
-    try:
-        ws = _provision_workspace(
-            actor=request.user,
-            name=data.get('name', ''),
-            owner_email=data.get('owner_email', ''),
-            admin_emails=_parse_emails(data.get('admin_emails', '')),
-            member_emails=_parse_emails(data.get('member_emails', '')),
-            copy_settings_from=_resolve_copy_source(data.get('copy_settings_from')),
-        )
-    except ValueError as e:
-        return JsonResponse({'error': str(e)}, status=400)
-    except Exception:
-        logger.exception('workspace_provision failed')
-        return JsonResponse({'error': 'Could not create the company'}, status=500)
-
-    return JsonResponse({'ok': True, 'id': ws.pk, 'name': ws.name})
+    return render(request, 'crm/workspace_create.html')
 
 
 @_api_workspace_required
@@ -477,14 +755,20 @@ def workspace_provision(request):
 def workspace_update_logo(request, workspace, membership):
     if not _is_admin(request, membership):
         return JsonResponse({'error': 'Insufficient permissions'}, status=403)
-    logo_file = request.FILES.get('logo')
-    if not logo_file:
+    logo = request.FILES.get('logo')
+    if not logo:
         return JsonResponse({'error': 'No file provided'}, status=400)
+    from .uploads import clean_image
     try:
-        data_url = _logo_to_dataurl(logo_file)
-        workspace.logo = data_url
+        logo = clean_image(logo)
+    except ValueError as exc:
+        return JsonResponse({'error': str(exc)}, status=400)
+    try:
+        if workspace.logo:
+            workspace.logo.delete(save=False)
+        workspace.logo = logo
         workspace.save(update_fields=['logo'])
-        return JsonResponse({'ok': True, 'logo_url': data_url})
+        return JsonResponse({'ok': True, 'logo_url': workspace.logo.url})
     except Exception:
         logger.exception('workspace_update_logo failed')
         return JsonResponse({'error': 'Failed to update logo'}, status=500)
@@ -498,7 +782,7 @@ def workspace_delete(request, pk):
     except Workspace.DoesNotExist:
         raise Http404
 
-    is_master = _is_master(request.user)
+    is_master = (_authflow.is_master(request.user.email))
     if not is_master and ws.owner != request.user:
         return JsonResponse({'error': 'Only the workspace owner can delete it'}, status=403)
 
@@ -516,12 +800,12 @@ def workspace_invite(request, workspace, membership):
         return JsonResponse({'error': 'Insufficient permissions'}, status=403)
 
     data  = json.loads(request.body)
-    email = data.get('email', '').strip().lower()
+    email = _clean_address(data.get('email', ''))
     role  = data.get('role', 'member')
     if role not in ('admin', 'member'):
         role = 'member'
     if not email:
-        return JsonResponse({'error': 'Email is required'}, status=400)
+        return JsonResponse({'error': 'Enter a valid email address'}, status=400)
 
     invite, just_invited = InvitedEmail.objects.get_or_create(email=email)
     # Always keep the pending workspace/role up-to-date so that the
@@ -542,38 +826,17 @@ def workspace_invite(request, workspace, membership):
             mem.role = role
             mem.save(update_fields=['role'])
 
-    # Send invite email if this is a new invitation and Resend is configured
-    if just_invited:
-        try:
-            import resend as _resend
-            cfg = workspace.heat_settings
-            if cfg.resend_api_key:
-                _resend.api_key = cfg.resend_api_key
-                login_url = django_settings.SITE_URL.rstrip('/') + '/auth/google/'
-                from_addr = cfg.resend_from_email or 'WVVYphone <noreply@wvvy.pro>'
-                _resend.Emails.send({
-                    'from':    from_addr,
-                    'to':      [email],
-                    'subject': f"You've been invited to {workspace.name} on WVVYphone",
-                    'html': f"""
-<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:32px 24px;background:#0f1117;color:#eeeef5;border-radius:12px;">
-  <h2 style="margin:0 0 8px;font-size:1.25rem;color:#00e8c8;">You're invited to WVVYphone</h2>
-  <p style="margin:0 0 24px;color:#9899b0;font-size:0.9375rem;">
-    You've been added to <strong style="color:#eeeef5;">{workspace.name}</strong> as a {role}.
-    Click the button below to sign in with your Google account.
-  </p>
-  <a href="{login_url}" style="display:inline-block;background:#00e8c8;color:#0f1117;font-weight:700;font-size:0.875rem;padding:12px 28px;border-radius:99px;text-decoration:none;">
-    Sign in with Google
-  </a>
-  <p style="margin:24px 0 0;color:#5a5b72;font-size:0.75rem;">
-    You're receiving this because {request.user.email} added you to WVVYphone.
-  </p>
-</div>""",
-                })
-        except Exception:
-            pass  # Don't block the invite if email fails
+    # Mail them every time, not only on first create. Re-submitting an address that is
+    # already invited is how an admin resends after a typo or a spam-foldered invite,
+    # and silently doing nothing looked identical to sending.
+    warning = _send_workspace_invite(email, workspace, role, inviter=request.user)
 
-    return JsonResponse({'ok': True, 'email': email})
+    payload = {'ok': True, 'email': email, 'resent': not just_invited}
+    if warning:
+        # The UI already renders email_warning as an error toast; the old code never
+        # populated it, so "Invitation sent" appeared even when nothing was sent.
+        payload['email_warning'] = warning
+    return JsonResponse(payload)
 
 
 @_api_workspace_required
@@ -601,41 +864,67 @@ def ai_drafts(request, workspace, membership):
     drafts = (AICallLog.objects
               .filter(contact__workspace=workspace, status='pending')
               .select_related('contact')
+              .prefetch_related('contact__email_thread')
               .order_by('created_at'))
-    return render(request, 'crm/ai_drafts.html', {'drafts': drafts})
+    drafts = list(drafts)
+    for draft in drafts:
+        draft.last_inbound = next((t for t in reversed(list(draft.contact.email_thread.all())) if t.direction == 'inbound'), None)
+    groups = {}
+    for draft in drafts:
+        groups.setdefault(draft.contact_id, {'contact': draft.contact, 'drafts': []})['drafts'].append(draft)
+    return render(request, 'crm/ai_drafts.html', {'drafts': drafts, 'draft_groups': list(groups.values())})
 
 
 @_api_workspace_required
 @require_POST
+@transaction.atomic
 def approve_ai_draft(request, pk, workspace, membership):
     """Approve (optionally with edits) a pending AI draft and send it."""
-    import resend as resend_sdk
     from .models import AICallLog
 
     try:
-        call_log = AICallLog.objects.select_related('contact').get(pk=pk, status='pending')
+        call_log = AICallLog.objects.select_for_update(of=('self',)).select_related('contact').get(pk=pk, status='pending')
     except AICallLog.DoesNotExist:
         return JsonResponse({'error': 'Draft not found or already actioned'}, status=404)
 
     if call_log.contact.workspace_id != workspace.pk:
         return JsonResponse({'error': 'Forbidden'}, status=403)
 
-    data          = json.loads(request.body)
-    send_text     = data.get('text', '').strip() or call_log.response
-    is_edited     = send_text != call_log.response
+    import re
+    try:
+        data = json.loads(request.body or '{}')
+        send_text = data.get('text', call_log.response)
+        subject = data.get('subject', call_log.draft_subject)
+        if not isinstance(send_text, str) or not isinstance(subject, str):
+            raise ValueError
+        send_text, subject = send_text.strip(), subject.strip()
+    except (ValueError, AttributeError):
+        return JsonResponse({'error': 'Invalid draft content.'}, status=400)
+    if not send_text or not subject:
+        return JsonResponse({'error': 'Add a subject and a message before sending.'}, status=400)
+    if re.search(r'\{\{.*?\}\}|\{[%].*?[%]\}', subject + '\n' + send_text, re.S):
+        return JsonResponse({'error': 'Replace the unfilled merge tags before sending.'}, status=400)
+    from .unsubscribe import suppressed_reason
+    if suppressed_reason(call_log.contact):
+        return JsonResponse({'error': 'This contact cannot receive email because they are suppressed.'}, status=400)
+    if not django_settings.OUTBOUND_EMAIL_ENABLED:
+        return JsonResponse({'error': 'Email sending is disabled in this development environment.'}, status=400)
+    is_edited = send_text != call_log.response or subject != call_log.draft_subject
 
     contact   = call_log.contact
     cfg       = HeatSettings.get_for_workspace(workspace)
     owner_profile = UserProfile.get_for_user(workspace.owner)
-    from_addr = cfg.resend_from_email or owner_profile.from_email or 'noreply@wvvy.pro'
+    from_addr = cfg.from_email or owner_profile.from_email or 'noreply@wvvy.pro'
 
+    call_log.flagged = False
+    call_log.save(update_fields=['flagged'])
     _do_send_ai_email(
         contact, send_text,
-        call_log.draft_subject,
+        subject,
         call_log.draft_inbound_msg_id,
         call_log.draft_in_reply_to,
         '',   # inbound_in_reply_to not stored on drafts; threading covered by in_reply_to
-        cfg, from_addr, resend_sdk, call_log,
+        cfg, from_addr, call_log,
     )
 
     # Only update status if _do_send_ai_email didn't flag an error
@@ -644,8 +933,11 @@ def approve_ai_draft(request, pk, workspace, membership):
         call_log.status = 'edited' if is_edited else 'approved'
         if is_edited:
             call_log.edited_response = send_text
-        call_log.save(update_fields=['status', 'edited_response'])
+        call_log.draft_subject = subject
+        call_log.save(update_fields=['status', 'edited_response', 'draft_subject'])
 
+    if call_log.flagged:
+        return JsonResponse({'error': 'The email could not be sent. Check your sending settings and try again.'}, status=502)
     return JsonResponse({'ok': True})
 
 
@@ -670,7 +962,7 @@ def reject_ai_draft(request, pk, workspace, membership):
 
 @login_required
 def master_panel(request):
-    if not _is_master(request.user):
+    if not _authflow.is_master(request.user.email):
         raise Http404
 
     from .models import AICallLog
@@ -689,177 +981,390 @@ def master_panel(request):
 
 # ── Dashboard ──────────────────────────────────────────────────────────────────
 
+def _hopper_stats(workspace):
+    """
+    What the Start Campaign button needs: how many leads are waiting, how fast
+    they'd go out, and whether this workspace can send at all.
+    """
+    import math
+
+    from . import warming as _warming
+    from .services import hopper as _hopper
+
+    stats = _hopper.counts(workspace)
+    cfg   = HeatSettings.get_for_workspace(workspace)
+    # The warming plan's number when one is running, so the estimate on the button
+    # matches what will actually go out rather than a settings field the ramp is
+    # overriding.
+    cap   = _warming.daily_cap(workspace)
+    stats['daily_cap'] = cap
+    stats['batch']     = min(cap, stats['total']) if cap else 0
+    stats['weekdays']  = math.ceil(stats['total'] / cap) if cap else 0
+    # Without a sending domain there is nothing to send from, so the button
+    # says so instead of starting anything.
+    stats['can_send']  = bool(cfg.resend_api_key and cfg.from_email)
+    return stats
+
+
+# How far back the dashboard's live feed reaches. Everything it holds is filtered
+# and searched in the browser, so this is also the ceiling on what a filter can
+# ever find — high enough to be worth digging through, low enough that the page
+# is not carrying a day's sending in its HTML.
+_FEED_LIMIT = 150
+
+
 @workspace_required
 def dashboard(request, workspace, membership):
-    from django.utils import timezone as tz
-    contact_stages = []
-    for key, label, badge in STAGE_META:
-        c_qs = Contact.objects.filter(workspace=workspace, stage=key).order_by('-created_at')
-        contact_stages.append({'key': key, 'label': label, 'badge': badge,
-                                'records': c_qs[:10], 'count': c_qs.count()})
+    from .campaign_dashboard import dashboard_context
+    context = dashboard_context(request, workspace, membership)
+    context['warming'] = _warming_payload(workspace)
+    return render(request, 'crm/campaign_dashboard.html', context)
 
-    all_contacts   = Contact.objects.filter(workspace=workspace)
-    ws_contact_ids = all_contacts.values_list('id', flat=True)
-    contact_ct     = ContentType.objects.get_for_model(Contact)
-    now            = tz.now()
 
-    # Time-range selector (affects outreach KPIs; pipeline totals are always all-time)
-    time_range = request.GET.get('range', '30d')
-    if time_range == '7d':
-        range_days = 7
-    elif time_range == '90d':
-        range_days = 90
+@workspace_required
+def workspace_overview(request, workspace, membership):
+    return redirect('warming')
+
+
+@workspace_required
+@ensure_csrf_cookie
+def warming_page(request, workspace, membership):
+    return render(request, 'crm/warming.html', {
+        'warming_data': _warming_payload(workspace),
+        'can_manage_warming': _is_admin(request, membership),
+    })
+
+
+# Page sizes offered on /contacts/, as they appear in ?per=.
+CONTACTS_PAGE_SIZES = ('100', '200', '500', 'all')
+
+CONTACTS_SORT_FIELDS = {
+    'name': 'name',
+    'email': 'email',
+    'created_at': 'created_at',
+    'city': '_list_city',
+    'country': '_list_country',
+    'company': 'company',
+    'role': 'role',
+    'phone': 'phone',
+    'stage': 'stage',
+    'industry': 'industry',
+    'source': 'source',
+    'import_name': 'import_name',
+    'relationship_owner': 'relationship_owner',
+    'heat': 'heat',
+    'location': 'location',
+    'linkedin': 'linkedin',
+    'company_domain': 'company_domain',
+    'email_status': 'email_status',
+    'campaign': 'campaign__name',
+}
+
+
+def _contact_location_parts(location):
+    parts = [part.strip() for part in (location or '').split(',') if part.strip()]
+    if not parts:
+        return '', ''
+    if len(parts) == 1:
+        return parts[0], ''
+    return parts[0], parts[-1]
+
+
+@workspace_required
+def contacts_list(request, workspace, membership):
+    query = request.GET.get('q', '').strip()[:200]
+    sort = request.GET.get('sort', 'created_at')
+    if sort not in CONTACTS_SORT_FIELDS:
+        sort = 'created_at'
+    direction = 'asc' if request.GET.get('dir') == 'asc' else 'desc'
+    order = CONTACTS_SORT_FIELDS[sort]
+    if direction == 'desc':
+        order = f'-{order}'
+
+    filter_key = request.GET.get('filter', 'all')
+    stage_key = request.GET.get('stage', '')
+    records = Contact.objects.filter(workspace=workspace).select_related('campaign', 'assigned_campaign')
+    if stage_key in {key for key, _, _ in STAGE_META}:
+        records = records.filter(stage=stage_key)
+    if filter_key == 'needs_reply':
+        records = records.filter(pk__in=AICallLog.objects.filter(contact__workspace=workspace, status='pending').values('contact_id'))
+    elif filter_key == 'not_contacted':
+        records = records.exclude(pk__in=VariantSend.objects.filter(workspace=workspace).values('contact_id'))
+    elif filter_key == 'emailed':
+        records = records.filter(pk__in=VariantSend.objects.filter(workspace=workspace).values('contact_id'))
+    elif filter_key == 'attention':
+        records = records.filter(needs_attention=True)
     else:
-        time_range = '30d'
-        range_days = 30
-    range_start = now - datetime.timedelta(days=range_days)
+        filter_key = 'all'
+    records = records.annotate(last_email=Max('email_thread__sent_at'), last_log=Max('log_entries__occurred_at'))
+    if query:
+        records = records.filter(
+            Q(name__icontains=query) |
+            Q(email__icontains=query) |
+            Q(company__icontains=query) |
+            Q(role__icontains=query) |
+            Q(location__icontains=query) |
+            Q(phone__icontains=query) |
+            Q(industry__icontains=query) |
+            Q(import_name__icontains=query) |
+            Q(relationship_owner__icontains=query)
+        )
+    if sort in ('city', 'country'):
+        records = records.annotate(
+            _list_separator=StrIndex('location', Value(',')),
+            _list_last_separator=StrIndex(Reverse('location'), Value(',')),
+            _list_city=Case(When(_list_separator__gt=0, then=Trim(Substr('location', 1, F('_list_separator') - 1))), default=Trim('location')),
+            _list_country=Case(When(_list_last_separator__gt=0, then=Trim(Substr(
+                'location', Length('location') - F('_list_last_separator') + Value(2),
+            ))), default=Value('')),
+        )
+    records = records.order_by(order, '-pk')
+    contact_count = records.count()
 
-    # Outreach KPIs (time-range aware)
-    leads_reached = EmailThread.objects.filter(
-        contact_id__in=ws_contact_ids, direction='outbound',
-        sent_at__gte=range_start,
-    ).values('contact_id').distinct().count()
-    replies_received = EmailThread.objects.filter(
-        contact_id__in=ws_contact_ids, direction='inbound',
-        sent_at__gte=range_start,
-    ).values('contact_id').distinct().count()
-    reply_rate = round(replies_received / leads_reached * 100) if leads_reached else 0
-    ai_replies_sent = AICallLog.objects.filter(
-        contact_id__in=ws_contact_ids, flagged=False,
-        created_at__gte=range_start,
-    ).count()
-    meetings_booked = TouchPoint.objects.filter(
-        content_type=contact_ct, object_id__in=ws_contact_ids,
-        touchpoint_type='meeting', created_at__gte=range_start,
-    ).count()
-    pending_drafts_count = AICallLog.objects.filter(
-        contact_id__in=ws_contact_ids, status='pending',
-    ).count()
+    per = request.GET.get('per', '100')
+    if per not in CONTACTS_PAGE_SIZES:
+        per = '100'
+    # "All" is one page as long as the result set; floored at 1 because
+    # Paginator refuses a page size of 0 on an empty search.
+    size = max(contact_count, 1) if per == 'all' else int(per)
+    page_obj = Paginator(records, size).get_page(request.GET.get('page'))
+    for contact in page_obj.object_list:
+        contact.list_city, contact.list_country = _contact_location_parts(contact.location)
+        contact.last_touch = max((d for d in [contact.last_email, contact.last_log] if d), default=None)
 
-    # Phone stats (all-time — called is a boolean field, not timestamped)
-    calls_made    = all_contacts.filter(called=True).count()
-    calls_pending = all_contacts.filter(called=False).exclude(
-        stage__in=['closed_won', 'closed_lost']
-    ).count()
+    return render(request, 'crm/contacts.html', {
+        'page_obj': page_obj,
+        'contact_count': contact_count,
+        'per': per,
+        'page_sizes': CONTACTS_PAGE_SIZES,
+        'sort_options': [(key, key.replace('_', ' ').title()) for key in CONTACTS_SORT_FIELDS],
+        'campaigns': _enrollment_campaigns(workspace),
+        'stages': [(key, label) for key, label, _ in STAGE_META],
+        'filter_key': filter_key, 'stage_key': stage_key,
+        'quick_filters': [('all', 'Everyone'), ('needs_reply', 'Needs a reply'), ('not_contacted', 'Not contacted'), ('emailed', 'Emailed'), ('attention', 'Needs attention')],
+        'contact_lists': ContactList.objects.filter(workspace=workspace),
+        'sort': sort,
+        'direction': direction,
+        'query': query,
+    })
 
-    # ── Weekly chart data (last 7 weeks, fixed window) ─────────────────────────
-    weekly_data = []
-    for i in range(6, -1, -1):
-        wk_end   = now - datetime.timedelta(weeks=i)
-        wk_start = now - datetime.timedelta(weeks=i + 1)
-        w_reached = EmailThread.objects.filter(
-            contact_id__in=ws_contact_ids, direction='outbound',
-            sent_at__gte=wk_start, sent_at__lt=wk_end,
-        ).values('contact_id').distinct().count()
-        w_replied = EmailThread.objects.filter(
-            contact_id__in=ws_contact_ids, direction='inbound',
-            sent_at__gte=wk_start, sent_at__lt=wk_end,
-        ).values('contact_id').distinct().count()
-        w_ai = AICallLog.objects.filter(
-            contact_id__in=ws_contact_ids,
-            created_at__gte=wk_start, created_at__lt=wk_end,
-        ).count()
-        w_calls = TouchPoint.objects.filter(
-            content_type=contact_ct, object_id__in=ws_contact_ids,
-            touchpoint_type='call',
-            created_at__gte=wk_start, created_at__lt=wk_end,
-        ).count()
-        weekly_data.append({
-            'week': f'W{7 - i}',
-            'reached': w_reached,
-            'replied': w_replied,
-            'ai': w_ai,
-            'calls': w_calls,
-        })
 
-    # ── AI activity donut ──────────────────────────────────────────────────────
-    ai_auto     = AICallLog.objects.filter(contact_id__in=ws_contact_ids, status='auto_sent').count()
-    ai_approved = AICallLog.objects.filter(contact_id__in=ws_contact_ids, status__in=['approved', 'edited']).count()
-    ai_rejected = AICallLog.objects.filter(contact_id__in=ws_contact_ids, status='rejected').count()
-    ai_donut    = {'auto': ai_auto, 'approved': ai_approved, 'manual': ai_rejected}
+@workspace_required
+def contact_lists(request, workspace, membership):
+    error = ''
+    if request.method == 'POST':
+        name = (request.POST.get('name') or '').strip()[:200]
+        if not name:
+            error = 'List name is required.'
+        elif ContactList.objects.filter(workspace=workspace, name__iexact=name).exists():
+            error = 'A list with that name already exists.'
+        else:
+            try:
+                ContactList.objects.create(
+                    workspace=workspace,
+                    name=name,
+                    created_by=request.user,
+                )
+            except IntegrityError:
+                error = 'A list with that name already exists.'
+            else:
+                return redirect('contact_lists')
 
-    # ── Activity feed (most-recent 6 from emails + touchpoints) ───────────────
-    recent_emails = list(
-        EmailThread.objects.filter(contact_id__in=ws_contact_ids)
-        .select_related('contact').order_by('-sent_at')[:8]
+    lists = ContactList.objects.filter(workspace=workspace).annotate(
+        contact_count=Count(
+            'contacts', filter=Q(contacts__workspace=workspace), distinct=True,
+        ),
     )
-    recent_tps = list(
-        TouchPoint.objects.filter(
-            content_type=contact_ct, object_id__in=ws_contact_ids,
-        ).order_by('-created_at')[:8]
-    )
-    tp_ids   = [tp.object_id for tp in recent_tps]
-    name_map = dict(Contact.objects.filter(pk__in=tp_ids).values_list('pk', 'name')) if tp_ids else {}
-    activity_feed = []
-    for e in recent_emails:
-        activity_feed.append({
-            'type':  'email_out' if e.direction == 'outbound' else 'email_in',
-            'name':  e.contact.name if e.contact else 'Unknown',
-            'label': 'Outreach sent' if e.direction == 'outbound' else 'Reply received',
-            'ts':    e.sent_at.isoformat(),
-        })
-    for tp in recent_tps:
-        activity_feed.append({
-            'type':  'touchpoint',
-            'name':  name_map.get(tp.object_id, 'Unknown'),
-            'label': tp.get_touchpoint_type_display(),
-            'ts':    tp.created_at.isoformat(),
-        })
-    activity_feed.sort(key=lambda x: x['ts'], reverse=True)
-    activity_feed = activity_feed[:6]
+    return render(request, 'crm/lists.html', {
+        'contact_lists': lists,
+        'error': error,
+    }, status=400 if error else 200)
 
-    # ── Geo distribution (top 4 locations) ────────────────────────────────────
-    geo_data = list(
-        Contact.objects.filter(workspace=workspace)
-        .exclude(location='').exclude(location__isnull=True)
-        .values('location')
-        .annotate(count=Count('id'))
-        .order_by('-count')[:4]
+
+def _enrollment_campaigns(workspace):
+    """Every active campaign, for the enrol dropdowns, each marked `sendable`.
+
+    A campaign whose emails are all still paused (a fresh import awaiting review)
+    is listed but not selectable: hiding it made a newly created campaign look
+    missing, while enrolling into it would queue contacts behind nothing.
+    """
+    return (
+        Campaign.objects
+        .filter(workspace=workspace, status='active')
+        .annotate(sendable=Exists(
+            EmailVariant.objects.filter(campaign=OuterRef('pk'), status='active')))
+        .order_by('-sendable', 'name')
     )
 
-    # ── Lead funnel (active pipeline stages only) ──────────────────────────────
-    funnel_data = [
-        {'label': label, 'count': all_contacts.filter(stage=key).count()}
-        for key, label, _ in STAGE_META
-        if key not in ('closed_won', 'closed_lost')
-    ]
 
-    from .models import INDUSTRY_LIST
-    email_templates_json = json.dumps(
-        list(workspace.email_templates.values('id', 'name', 'is_default'))
+@workspace_required
+def contact_list_detail(request, pk, workspace, membership):
+    contact_list = get_object_or_404(
+        ContactList.objects.select_related('created_by'),
+        pk=pk,
+        workspace=workspace,
     )
-    context = {
-        'contact_stages':       contact_stages,
-        'email_templates_json': email_templates_json,
-        'contact_total':        all_contacts.count(),
-        'contact_active':       all_contacts.filter(stage__in=['discovery_call', 'proposal', 'negotiation']).count(),
-        'contact_won':          all_contacts.filter(stage='closed_won').count(),
-        'leads_reached':        leads_reached,
-        'replies_received':     replies_received,
-        'reply_rate':           reply_rate,
-        'ai_replies_sent':      ai_replies_sent,
-        'calls_made':           calls_made,
-        'calls_pending':        calls_pending,
-        'pending_drafts_count': pending_drafts_count,
-        'meetings_booked':      meetings_booked,
-        'time_range':           time_range,
-        'weekly_data_json':     json.dumps(weekly_data),
-        'ai_donut_json':        json.dumps(ai_donut),
-        'activity_feed_json':   json.dumps(activity_feed),
-        'geo_data_json':        json.dumps(geo_data),
-        'funnel_data_json':     json.dumps(funnel_data),
-        'workspace':            workspace,
-        'membership':           membership,
-        'industry_list':        INDUSTRY_LIST,
-        'source_choices':       Contact._meta.get_field('source').choices,
-        'stage_choices':        Contact._meta.get_field('stage').choices,
-    }
-    response = render(request, 'crm/dashboard.html', context)
-    response['Cache-Control'] = 'no-store'
-    return response
+    contacts = (
+        contact_list.contacts
+        .filter(workspace=workspace)
+        .only('pk', 'name', 'email')
+        .order_by('name', 'pk')
+    )
+    contact_count = contacts.count()
+    page_obj = Paginator(contacts, 100).get_page(request.GET.get('page'))
+    campaign_history = (
+        contact_list.campaign_enrollments
+        .filter(workspace=workspace)
+        .select_related('campaign', 'created_by')
+    )
+    campaigns = _enrollment_campaigns(workspace)
+    return render(request, 'crm/list_detail.html', {
+        'contact_list': contact_list,
+        'contacts': page_obj,
+        'page_obj': page_obj,
+        'contact_count': contact_count,
+        'campaign_history': campaign_history,
+        'campaigns': campaigns,
+    })
 
 
-# ── Stage expanded list ────────────────────────────────────────────────────────
+@_api_workspace_required
+@require_POST
+def contact_lists_add_contacts(request, workspace, membership):
+    try:
+        data = json.loads(request.body or '{}')
+    except json.JSONDecodeError:
+        return JsonResponse({'error': 'Invalid JSON'}, status=400)
+    if not isinstance(data, dict):
+        return JsonResponse({'error': 'JSON body must be an object.'}, status=400)
+
+    try:
+        list_id = int(data.get('list_id'))
+    except (TypeError, ValueError):
+        return JsonResponse({'error': 'A valid list is required.'}, status=400)
+    contact_list = get_object_or_404(
+        ContactList, pk=list_id, workspace=workspace,
+    )
+    raw_ids = data.get('contact_ids') or []
+    if not isinstance(raw_ids, list):
+        return JsonResponse({'error': 'contact_ids must be a list.'}, status=400)
+    try:
+        requested_ids = [int(pk) for pk in raw_ids]
+    except (TypeError, ValueError):
+        return JsonResponse({'error': 'contact_ids must contain contact ids.'}, status=400)
+    contact_ids = list(
+        Contact.objects
+        .filter(workspace=workspace, pk__in=requested_ids)
+        .values_list('pk', flat=True)
+    )
+    existing = contact_list.contacts.filter(pk__in=contact_ids).count()
+    contact_list.contacts.add(*contact_ids)
+    return JsonResponse({
+        'ok': True,
+        'added': len(contact_ids) - existing,
+        'list': {'id': contact_list.pk, 'name': contact_list.name},
+    })
+
+
+@_api_workspace_required
+@require_POST
+def contact_list_enroll_campaign(request, pk, workspace, membership):
+    contact_list = get_object_or_404(ContactList, pk=pk, workspace=workspace)
+    try:
+        data = json.loads(request.body or '{}')
+    except json.JSONDecodeError:
+        return JsonResponse({'error': 'Invalid JSON'}, status=400)
+    if not isinstance(data, dict):
+        return JsonResponse({'error': 'JSON body must be an object.'}, status=400)
+
+    position = data.get('position')
+    if position not in ('front', 'back'):
+        return JsonResponse({'error': 'Choose the front or back of the queue.'}, status=400)
+    campaign_id = data.get('campaign_id')
+    if isinstance(campaign_id, bool) or not isinstance(campaign_id, (int, str)):
+        return JsonResponse({'error': 'A valid campaign is required.'}, status=400)
+    try:
+        campaign_id = int(campaign_id)
+    except (TypeError, ValueError):
+        return JsonResponse({'error': 'A valid campaign is required.'}, status=400)
+    campaign = get_object_or_404(
+        Campaign,
+        pk=campaign_id,
+        workspace=workspace,
+        status='active',
+    )
+    if not campaign.variants.filter(status='active').exists():
+        return JsonResponse({'error': 'That campaign has no active emails.'}, status=400)
+
+    from django.utils import timezone as _tz
+    from .services.locks import OUTREACH, exclusive
+    queued = eligible = 0
+    now = _tz.now()
+    priority = 1 if position == 'front' else -1
+    with exclusive(OUTREACH) as acquired:
+        if not acquired:
+            return JsonResponse(
+                {'error': 'Outreach is running. Try adding this list again shortly.'},
+                status=409,
+            )
+        with transaction.atomic():
+            contacts = contact_list.contacts.filter(workspace=workspace)
+            if hasattr(request, 'assistant_contact_ids'):
+                contacts = contacts.filter(pk__in=request.assistant_contact_ids)
+            sent_to_campaign = VariantSend.objects.filter(
+                workspace=workspace,
+                contact_id=OuterRef('pk'),
+                variant__campaign=campaign,
+            )
+            eligible_contacts = (
+                contacts
+                .annotate(sent_to_campaign=Exists(sent_to_campaign))
+                .filter(
+                    complained=False,
+                    unsubscribed=False,
+                    email_bounced=False,
+                    email__regex=r'\S',
+                    sent_to_campaign=False,
+                )
+                .exclude(assigned_campaign=campaign)
+            )
+            queued = eligible_contacts.update(
+                assigned_campaign=campaign,
+                campaign=None,
+                variant=None,
+                stage='hopper',
+                sequence_started=True,
+                sequence_started_at=now,
+                queue_priority=priority,
+                sequence_step=0,
+                sequence_track='',
+                sequence_next_at=None,
+                skip_default_campaign=False,
+            )
+            eligible = queued
+            total = contacts.count()
+            skipped = max(total - queued, 0)
+
+            enrollment = ListCampaignEnrollment.objects.create(
+                workspace=workspace,
+                contact_list=contact_list,
+                campaign=campaign,
+                created_by=request.user,
+                queue_position=position,
+                eligible_count=eligible,
+                queued_count=queued,
+                skipped_count=skipped,
+            )
+    return JsonResponse({
+        'ok': True,
+        'queued': queued,
+        'skipped': skipped,
+        'eligible': eligible,
+        'enrollment_id': enrollment.pk,
+        'campaign': {'id': campaign.pk, 'name': campaign.name},
+        'position': position,
+    })
+
 
 @workspace_required
 def stage_list(request, model_type, stage, workspace, membership):
@@ -879,18 +1384,30 @@ def stage_list(request, model_type, stage, workspace, membership):
         model_label = 'Companies'
 
     from .models import INDUSTRY_LIST
+    active_campaigns = list(
+        Campaign.objects.filter(workspace=workspace, status='active')
+        .values('id', 'name', 'is_default')
+        .order_by('-is_default', 'name')
+    )
+
+    hopper_stats = None
+    if model_type == 'contacts' and stage == 'hopper':
+        hopper_stats = _hopper_stats(workspace)
+
     return render(request, 'crm/stage_list.html', {
-        'records':       records,
-        'model_type':    model_type,
-        'model_label':   model_label,
-        'stage':         stage,
-        'stage_label':   stage_label,
-        'badge_class':   badge_class,
-        'count':         records.count(),
-        'workspace':     workspace,
-        'industry_list': INDUSTRY_LIST,
-        'source_choices': Contact._meta.get_field('source').choices,
-        'stage_choices':  Contact._meta.get_field('stage').choices,
+        'records':          records,
+        'model_type':       model_type,
+        'model_label':      model_label,
+        'stage':            stage,
+        'stage_label':      stage_label,
+        'badge_class':      badge_class,
+        'count':            records.count(),
+        'workspace':        workspace,
+        'industry_list':    INDUSTRY_LIST,
+        'source_choices':   MANUAL_SOURCE_CHOICES,
+        'stage_choices':    Contact._meta.get_field('stage').choices,
+        'active_campaigns': active_campaigns,
+        'hopper_stats':     hopper_stats,
     })
 
 
@@ -1021,10 +1538,111 @@ def update_record(request, model_type, pk, workspace, membership):
     })
 
 
+@_api_workspace_required
+@require_POST
+def bulk_delete_contacts(request, workspace, membership):
+    """Permanently delete the given contacts (workspace-scoped).
+
+    Body: {"ids": [<pk>, ...]}. Only contacts in the caller's active workspace
+    are deleted; ids outside it are silently ignored. Related rows cascade
+    (EmailThread, VariantSend, ContactLogEntry, DripEmail, AICallLog, touchpoints).
+    """
+    try:
+        data = json.loads(request.body or '{}')
+    except ValueError:
+        return JsonResponse({'error': 'Invalid request body'}, status=400)
+
+    ids = []
+    for raw in (data.get('ids') or []):
+        try:
+            ids.append(int(raw))
+        except (TypeError, ValueError):
+            continue
+    if not ids:
+        return JsonResponse({'error': 'No contacts selected'}, status=400)
+
+    qs = Contact.objects.filter(workspace=workspace, pk__in=ids)
+    deleted = qs.count()
+    qs.delete()
+    return JsonResponse({'ok': True, 'deleted': deleted})
+
+
+def _drain_hopper_now(workspace_pk):
+    """Send one batch out of the hopper, off the request thread."""
+    from .services import hopper
+
+    try:
+        workspace = Workspace.objects.get(pk=workspace_pk)
+        from django.utils import timezone as _tz
+        started = _tz.now()
+        result = hopper.drain(workspace)
+        from . import batch_copies
+        batch_copies.send(workspace, since=started)
+        logger.info('Start Sequence drain for workspace %s: %s', workspace_pk, result)
+        from . import batch_report
+        batch_report.send(
+            workspace, sent=result['sent'], failed=result['failed'],
+            error=result.get('error', '') if result.get('reason') == 'sends_failing' else '',
+        )
+    except Exception:
+        logger.exception('Start Sequence drain failed for workspace %s', workspace_pk)
+
+
+@_api_workspace_required
+@require_POST
+def hopper_start_sequence(request, workspace, membership):
+    """
+    Start outreach for every lead waiting in the hopper.
+
+    Flags them all, then sends the first batch straight away in a background
+    thread. The daily drain picks up where that batch left off, so a big hopper
+    goes out at the workspace's cap rather than in one burst.
+    """
+    from .services import hopper
+
+    stats = hopper.counts(workspace)
+    if not stats['total']:
+        return JsonResponse({'error': 'There are no leads in the hopper.'}, status=400)
+
+    cfg = HeatSettings.get_for_workspace(workspace)
+    if not cfg.resend_api_key:
+        return JsonResponse(
+            {'error': 'This workspace has no Resend API key, so nothing can send. '
+                      'Add one in Settings first.'},
+            status=400,
+        )
+    from . import warming as _warming
+    cap = _warming.daily_cap(workspace)
+    if cap <= 0:
+        return JsonResponse(
+            {'error': 'The daily send cap is 0, so nothing would go out. '
+                      'Set it in Settings → Daily Send Cap first.'},
+            status=400,
+        )
+
+    started = hopper.start(workspace)
+
+    import threading
+    threading.Thread(target=_drain_hopper_now, args=(workspace.pk,), daemon=True).start()
+
+    return JsonResponse({
+        'ok':        True,
+        'started':   started,
+        'queued':    stats['total'],
+        'batch':     min(cap, stats['total']),
+        'daily_cap': cap,
+    })
+
+
 def _maybe_send_outreach(contact, workspace, user, cfg=None, template_id=None):
     """Send cold outreach email for a contact if outreach is configured.
     Returns (True, 'sent') on success, (False, reason) if skipped or errored."""
-    import uuid as _uuid, resend as _resend
+    import uuid as _uuid
+    from .services.resend import send as _resend_send
+    from .unsubscribe import (
+        suppressed_reason as _suppressed,
+        unsubscribe_headers as _unsub_headers,
+    )
     if cfg is None:
         cfg = HeatSettings.get_for_workspace(workspace)
     profile = UserProfile.get_for_user(user)
@@ -1032,6 +1650,10 @@ def _maybe_send_outreach(contact, workspace, user, cfg=None, template_id=None):
         return False, 'outreach_disabled'
     if not cfg.resend_api_key:
         return False, 'no_resend_api_key'
+
+    blocked = _suppressed(contact)
+    if blocked:
+        return False, blocked
 
     # Resolve template: explicit ID → workspace default → legacy profile fields
     tmpl_obj = None
@@ -1054,26 +1676,9 @@ def _maybe_send_outreach(contact, workspace, user, cfg=None, template_id=None):
     try:
         subject   = _render_template(raw_subject, contact, workspace)
         body      = _render_template(raw_body, contact, workspace)
-        is_html   = '<' in body
         msg_id    = f'<{_uuid.uuid4()}@wvvy.pro>'
-        from_addr = profile.from_email or cfg.resend_from_email or 'noreply@wvvy.pro'
-        reply_to  = f'reply+{contact.pk}@{INBOUND_DOMAIN}'
-        _resend.api_key = cfg.resend_api_key
-        email_payload = {
-            'from':     from_addr,
-            'to':       [contact.email],
-            'subject':  subject,
-            'reply_to': reply_to,
-            'headers':  {'Message-ID': msg_id},
-            'tags': [
-                {'name': 'model_type', 'value': 'contact'},
-                {'name': 'object_id',  'value': str(contact.pk)},
-            ],
-        }
-        if is_html:
-            email_payload['html'] = body
-        else:
-            email_payload['text'] = body
+        from_addr = _from_address(cfg, profile)
+        reply_to  = _reply_address(contact, cfg)
 
         # Attach files: per-template attachments if using a named template,
         # otherwise workspace-level outreach attachments.
@@ -1087,10 +1692,22 @@ def _maybe_send_outreach(contact, workspace, user, cfg=None, template_id=None):
              'content':  _b64.b64encode(bytes(a.file_data)).decode('ascii')}
             for a in att_qs
         ]
-        if attachments:
-            email_payload['attachments'] = attachments
 
-        _resend.Emails.send(email_payload)
+        _resend_send(
+            cfg.resend_api_key,
+            from_addr=from_addr,
+            to=[contact.email],
+            subject=subject,
+            reply_to=reply_to,
+            headers={
+                'Message-ID': msg_id,
+                **_unsub_headers(contact),
+            },
+            custom_variables={'model_type': 'contact', 'object_id': str(contact.pk)},
+            html=_email_body_to_html(body),
+            text=body,
+            attachments=attachments or None,
+        )
         EmailThread.objects.create(
             contact=contact, message_id=msg_id,
             direction='outbound', subject=subject, body=body,
@@ -1102,7 +1719,7 @@ def _maybe_send_outreach(contact, workspace, user, cfg=None, template_id=None):
             content_type=ct, object_id=contact.pk,
             touchpoint_type='email', date=date.today(),
             summary=f'Auto outreach: {subject}',
-            notes=body[:500], logged_by='WVVYphone (Auto)',
+            notes=body[:500], logged_by='MegaReach (Auto)',
         )
         contact.heat = auto_heat(contact, cfg)
         contact.save(update_fields=['heat'])
@@ -1110,6 +1727,203 @@ def _maybe_send_outreach(contact, workspace, user, cfg=None, template_id=None):
     except Exception as _exc:
         import traceback
         traceback.print_exc()
+        # Log the failed attempt so it shows up in the contact's activity
+        # timeline — otherwise a failing send (bad token, unverified sender,
+        # ZeroBounce reject, etc.) is invisible from the contact page.
+        try:
+            from django.utils import timezone as _tz
+            ContactLogEntry.objects.create(
+                workspace   = workspace,
+                contact     = contact,
+                created_by  = user if getattr(user, 'pk', None) else None,
+                entry_type  = 'email',
+                occurred_at = _tz.now(),
+                summary     = f'Cold outreach attempt failed: {_exc}'[:1000],
+            )
+        except Exception:
+            pass
+        return False, f'error: {_exc}'
+
+
+def _thread_headers(contact, variant):
+    """
+    Headers that put a later step in the same conversation as the one it answers.
+
+    A follow-up written as "Re: <the first subject>" reads as a reply, and mail
+    clients only treat it as one if it carries In-Reply-To and References.
+    Without them it arrives as a separate message whose subject claims to be a
+    reply to something the recipient can't find.
+
+    Step 1 gets nothing: it opens the thread rather than joining one.
+    """
+    if variant.step_number <= 1 or not contact.last_message_id:
+        return {}
+
+    sent = list(
+        contact.email_thread
+        .filter(direction='outbound')
+        .exclude(message_id='')
+        .values_list('message_id', flat=True)
+    )
+    if contact.last_message_id not in sent:
+        sent.append(contact.last_message_id)
+
+    # Long References headers get rejected or truncated by some servers, and the
+    # ends of the chain are what threading actually needs.
+    if len(sent) > 10:
+        sent = sent[:1] + sent[-9:]
+
+    return {
+        'In-Reply-To': contact.last_message_id,
+        'References':  ' '.join(sent),
+    }
+
+
+def _send_variant_outreach(contact, workspace, user, cfg, campaign, variant=None):
+    # Serialize this campaign's quota check with its send record. All campaign
+    # delivery paths (hopper, sequences and manual) enter through this boundary.
+    from django.utils import timezone
+    with transaction.atomic():
+        campaign = Campaign.objects.select_for_update().get(pk=campaign.pk, workspace=workspace)
+        if campaign.status != 'active':
+            return False, 'campaign_not_active'
+        if campaign.daily_send_limit is not None:
+            spent = VariantSend.objects.filter(
+                workspace=workspace, variant__campaign=campaign,
+                sent_at__date=timezone.localdate()).count()
+            if spent >= campaign.daily_send_limit:
+                return False, 'campaign_daily_limit'
+        return _send_variant_outreach_unlimited(contact, workspace, user, cfg, campaign, variant)
+
+
+def _send_variant_outreach_unlimited(contact, workspace, user, cfg, campaign, variant=None):
+    """
+    Send this contact's next email for a campaign.
+
+    Returns (True, 'sent') on success, (False, reason) otherwise.
+    Creates a VariantSend record and sets contact.campaign/variant.
+
+    `variant` is passed in by the sequence runner, which has already worked out
+    which step is due. Left as None — the hopper drain and manual sends — the
+    campaign's own sequence position decides, which for a single-step campaign is
+    the same round-robin A/B choice it always was.
+    """
+    import secrets as _secrets
+    import uuid as _uuid
+    from .services.resend import send as _resend_send
+    from . import sequences as _sequences
+    from .unsubscribe import (
+        suppressed_reason as _suppressed,
+        unsubscribe_headers as _unsub_headers,
+        unsubscribe_url as _unsub_url,
+    )
+
+    if not cfg.resend_api_key:
+        return False, 'no_resend_api_key'
+
+    # Checked here rather than only where recipients are selected: a queryset
+    # filter is easy to omit in a new code path, and emailing someone who opted
+    # out is the one failure that cannot be undone.
+    blocked = _suppressed(contact)
+    if blocked:
+        return False, blocked
+
+    if variant is None:
+        variant = _sequences.variant_for(campaign, contact)
+    if variant is None:
+        logger.warning('No active variants for campaign %s — skipping send', campaign.pk)
+        return False, 'no_active_variants'
+
+    profile  = UserProfile.get_for_user(user)
+    token    = _secrets.token_urlsafe(32)
+    base_url = django_settings.BASE_URL.rstrip('/')
+
+    try:
+        subject = _render_template(variant.subject_line, contact, workspace)
+        # The send token is threaded through so the opt-out is attributed to this
+        # email, which is what makes a per-variant unsubscribe rate meaningful.
+        html_body, body = _variant_email_parts(
+            variant, contact, workspace,
+            extra={'{{unsubscribe_url}}': _unsub_url(contact, send_token=token)},
+        )
+
+        tracking_url = f'{base_url}/t/{token}/'
+        html_body    = _inject_tracking_pixel(html_body, tracking_url)
+
+        msg_id    = f'<{_uuid.uuid4()}@wvvy.pro>'
+        from_addr = _from_address(cfg, profile)
+        reply_to  = _reply_address(contact, cfg)
+
+        result = _resend_send(
+            cfg.resend_api_key,
+            from_addr=from_addr,
+            to=[contact.email],
+            subject=subject,
+            reply_to=reply_to,
+            headers={
+                'Message-ID': msg_id,
+                **_thread_headers(contact, variant),
+                **_unsub_headers(contact, send_token=token),
+            },
+            custom_variables={'model_type': 'contact', 'object_id': str(contact.pk)},
+            html=html_body,
+            text=body,
+        )
+
+        vs = VariantSend.objects.create(
+            workspace          = workspace,
+            variant            = variant,
+            contact            = contact,
+            subject_line_used  = subject,
+            open_tracking_token= token,
+            # Lets a later bounce or complaint webhook find this exact send rather
+            # than guessing at the contact's most recent one.
+            resend_email_id    = str((result or {}).get('id') or '')[:64],
+        )
+
+        contact.campaign         = campaign
+        contact.variant          = variant
+        contact.last_message_id  = msg_id
+        contact.save(update_fields=['campaign', 'variant', 'last_message_id'])
+
+        # Advance the sequence and schedule the following step. Done here rather
+        # than only in the sequence runner so a first touch sent by the hopper
+        # also sets up the rest of the series — otherwise step 1 would go out and
+        # nothing would ever be due.
+        _sequences.record_step(campaign, contact, variant)
+
+        EmailThread.objects.create(
+            contact=contact, message_id=msg_id,
+            direction='outbound', subject=subject, body=body,
+        )
+        ct = ContentType.objects.get_for_model(Contact)
+        TouchPoint.objects.create(
+            content_type=ct, object_id=contact.pk,
+            touchpoint_type='email', date=date.today(),
+            summary=f'A/B variant send [{variant.label}]: {subject}',
+            notes=body[:500], logged_by='MegaReach (Auto)',
+        )
+        contact.heat = auto_heat(contact, cfg)
+        contact.save(update_fields=['heat'])
+        return True, 'sent'
+    except Exception as _exc:
+        import traceback
+        traceback.print_exc()
+        # Log the failed attempt so it shows up in the contact's activity
+        # timeline — otherwise a failing send (bad token, unverified sender,
+        # ZeroBounce reject, etc.) is invisible from the contact page.
+        try:
+            from django.utils import timezone as _tz
+            ContactLogEntry.objects.create(
+                workspace   = workspace,
+                contact     = contact,
+                created_by  = user if getattr(user, 'pk', None) else None,
+                entry_type  = 'email',
+                occurred_at = _tz.now(),
+                summary     = f'Cold outreach attempt failed: {_exc}'[:1000],
+            )
+        except Exception:
+            pass
         return False, f'error: {_exc}'
 
 
@@ -1125,7 +1939,6 @@ def create_record(request, model_type, workspace, membership):
             workspace          = workspace,
             name               = data.get('name', '').strip(),
             email              = data.get('email', '').strip(),
-            phone              = data.get('phone', '').strip(),
             company            = data.get('company', '').strip(),
             role               = data.get('role', '').strip(),
             linkedin           = data.get('linkedin', '').strip(),
@@ -1143,9 +1956,19 @@ def create_record(request, model_type, workspace, membership):
         # Send cold outreach email if this is a cold lead with an email address
         email_status = None
         if obj.stage == 'cold_lead' and obj.email:
-            template_id = data.get('template_id') or None
-            _, email_status = _maybe_send_outreach(obj, workspace, request.user, cfg,
-                                                   template_id=template_id)
+            campaign_id = data.get('campaign_id') or None
+            campaign = None
+            if campaign_id:
+                try:
+                    campaign = Campaign.objects.get(pk=campaign_id, workspace=workspace, status='active')
+                except Campaign.DoesNotExist:
+                    pass
+            if campaign is None:
+                campaign = Campaign.objects.filter(workspace=workspace, status='active', is_default=True).first()
+            if campaign:
+                _, email_status = _send_variant_outreach(obj, workspace, request.user, cfg, campaign)
+            else:
+                _, email_status = _maybe_send_outreach(obj, workspace, request.user, cfg)
 
         return JsonResponse({'ok': True, 'id': obj.pk, 'name': obj.name, 'email_status': email_status})
 
@@ -1181,48 +2004,6 @@ def create_record(request, model_type, workspace, membership):
     return JsonResponse({'error': 'Invalid model type'}, status=400)
 
 
-_STAGE_ORDER = ['cold_lead', 'warm_lead', 'discovery_call', 'proposal', 'negotiation', 'closed_won']
-_STAGE_LABEL = {k: l for k, l, _ in STAGE_META}
-
-
-def _advance_stage(current_stage, tp_type, outcome):
-    """Return the new stage key, or None if it should not change."""
-    def rank(s):
-        try:
-            return _STAGE_ORDER.index(s)
-        except ValueError:
-            return -1
-
-    def advance_to(target):
-        return target if rank(target) > rank(current_stage) else None
-
-    if current_stage == 'closed_won':
-        return None
-
-    if outcome == 'not_interested':
-        return 'closed_lost'
-
-    if outcome == 'booked':
-        return advance_to('discovery_call')
-
-    if tp_type == 'meeting':
-        if current_stage in ('cold_lead', 'warm_lead'):
-            return 'discovery_call'
-        if current_stage == 'discovery_call':
-            return advance_to('proposal')
-        if current_stage == 'proposal':
-            return advance_to('negotiation')
-
-    if tp_type in ('call', 'voicemail', 'text'):
-        if outcome == 'interested':
-            if current_stage == 'cold_lead':
-                return 'warm_lead'
-            return advance_to('discovery_call')
-        return advance_to('warm_lead')
-
-    return None
-
-
 @_api_workspace_required
 @require_POST
 def add_touchpoint(request, model_type, pk, workspace, membership):
@@ -1243,57 +2024,41 @@ def add_touchpoint(request, model_type, pk, workspace, membership):
         date            = data.get('date'),
         summary         = data.get('summary', ''),
         notes           = data.get('notes', ''),
-        outcome         = data.get('outcome', ''),
         logged_by       = data.get('logged_by', ''),
     )
 
-    update_fields = []
     if not obj.heat_override:
         cfg = HeatSettings.get_for_workspace(workspace)
         obj.heat = auto_heat(obj, cfg)
-        update_fields.append('heat')
-
-    called_updated = False
-    stage_changed  = False
-    new_stage = obj.stage if hasattr(obj, 'stage') else None
-    if model_type == 'contact':
-        if tp.touchpoint_type == 'call' and not obj.called:
-            obj.called = True
-            called_updated = True
-            update_fields.append('called')
-        next_stage = _advance_stage(obj.stage, tp.touchpoint_type, tp.outcome)
-        if next_stage:
-            obj.stage  = next_stage
-            new_stage  = next_stage
-            stage_changed = True
-            update_fields.append('stage')
-
-    if update_fields:
-        obj.save(update_fields=update_fields)
+        obj.save(update_fields=['heat'])
 
     return JsonResponse({
-        'id':            tp.id,
-        'type':          tp.touchpoint_type,
-        'type_label':    tp.get_touchpoint_type_display(),
-        'date':          str(tp.date),
-        'summary':       tp.summary,
-        'notes':         tp.notes,
-        'outcome':       tp.outcome,
-        'logged_by':     tp.logged_by,
-        'called_updated': called_updated,
-        'stage_changed': stage_changed,
-        'new_stage':     new_stage,
-        'new_stage_label': _STAGE_LABEL.get(new_stage, '') if stage_changed else '',
+        'id':         tp.id,
+        'type':       tp.touchpoint_type,
+        'type_label': tp.get_touchpoint_type_display(),
+        'date':       str(tp.date),
+        'summary':    tp.summary,
+        'notes':      tp.notes,
+        'logged_by':  tp.logged_by,
     })
 
 
 @workspace_required
 @ensure_csrf_cookie
 def settings_view(request, workspace, membership):
+    if not _is_admin(request, membership):
+        return JsonResponse({'error': 'Insufficient permissions'}, status=403)
     from .models import INDUSTRY_LIST
     settings = HeatSettings.get_for_workspace(workspace)
     profile  = UserProfile.get_for_user(request.user)
     members  = WorkspaceMembership.objects.filter(workspace=workspace).select_related('user').order_by('joined_at')
+
+    # Invited but not yet signed in. Excludes anyone who has since become a member, so
+    # the two lists never show the same person twice.
+    member_emails = [m.user.email.lower() for m in members if m.user.email]
+    pending_invites = (InvitedEmail.objects.filter(workspace=workspace)
+                       .exclude(email__in=member_emails).order_by('email'))
+
     signals = [
         {'field': 'pts_ideal_industry', 'label': 'Ideal Industry',        'description': 'Contact or company is in one of the selected ideal industries', 'value': settings.pts_ideal_industry},
         {'field': 'pts_raised_funding',  'label': 'Raised Funding',        'description': 'Company has raised funding (non-bootstrapped)',                   'value': settings.pts_raised_funding},
@@ -1321,8 +2086,19 @@ def settings_view(request, workspace, membership):
     db_engine = django_conf.DATABASES['default']['ENGINE']
     db_label  = 'PostgreSQL' if 'postgresql' in db_engine or 'postgis' in db_engine else 'SQLite (WARNING: ephemeral!)'
 
+    # The daily cap field is read-only while a ramp owns it, so the template needs
+    # to know both whether that is the case and what number to show instead.
+    from . import warming as _warming
+    warming_plan = _warming.plan_for(workspace)
+    warming_live = bool(warming_plan and warming_plan.enabled)
+
     return render(request, 'crm/settings.html', {
         'settings':           settings,
+        'warming_enabled':    warming_live,
+        'warming_weekends':   bool(warming_live and warming_plan.send_weekends),
+        'warming_cap':        _warming.daily_cap(workspace),
+        'warming_stage':      (warming_plan.stage + 1) if warming_live else 0,
+        'warming_stages':     len(warming_plan.get_ladder()) if warming_live else 0,
         'profile':            profile,
         'industry_list':      INDUSTRY_LIST,
         'ideal':              settings.get_ideal_industries(),
@@ -1331,8 +2107,9 @@ def settings_view(request, workspace, membership):
         'workspace':          workspace,
         'membership':         membership,
         'members':            members,
+        'pending_invites':    pending_invites,
         'is_admin':           _is_admin(request, membership),
-        'is_owner':           (membership and membership.role == 'owner') or _is_master(request.user),
+        'is_owner':           (membership and membership.role == 'owner') or _authflow.is_master(request.user.email),
         'db_label':           db_label,
         'settings_pk':        settings.pk,
         'email_templates':      templates,
@@ -1348,21 +2125,21 @@ def settings_view(request, workspace, membership):
             .values('id', 'status', 'phase', 'emails_total', 'emails_sent', 'emails_skipped')
             .first()
         ),
-        'all_workspaces':     (Workspace.objects.order_by('name').select_related('owner')
-                               if _is_master(request.user) else []),
         'nav_items':          [
             {'id': 'leads',     'label': 'Leads'},
             {'id': 'email',     'label': 'Email'},
             {'id': 'outreach',  'label': 'Outreach'},
             {'id': 'workspace', 'label': 'Workspace'},
             {'id': 'team',      'label': 'Team'},
-        ] + ([{'id': 'wvvy', 'label': 'WVVY Only'}] if _is_master(request.user) else []),
+        ] + ([{'id': 'wvvy', 'label': 'WVVY Only'}] if _authflow.is_master(request.user.email) else []),
     })
 
 
 @_api_workspace_required
 @require_POST
 def save_settings(request, workspace, membership):
+    if not _is_admin(request, membership):
+        return JsonResponse({'error': 'Insufficient permissions'}, status=403)
     import json as _json
     data     = _json.loads(request.body)
     settings = HeatSettings.get_for_workspace(workspace)
@@ -1381,7 +2158,17 @@ def save_settings(request, workspace, membership):
         'pts_referral', 'pts_email_opened', 'pts_responded', 'pts_meeting_booked',
         'thresh_cold', 'thresh_medium', 'thresh_warm',
         'drip_interval_days', 'drip_max_followups',
+        'cold_lead_emails_per_day',
     ]
+    # A running ramp owns the daily cap, and the input for it is disabled in the UI.
+    # Dropped here as well rather than trusted to stay that way: a stale tab or a
+    # direct POST would otherwise write a number nothing reads, leaving settings
+    # showing one volume while the ramp sends another.
+    from . import warming as _warming
+    _wplan = _warming.plan_for(workspace)
+    if _wplan is not None and _wplan.enabled:
+        int_fields.remove('cold_lead_emails_per_day')
+
     for field in int_fields:
         if field in data:
             setattr(settings, field, int(data[field]))
@@ -1389,8 +2176,8 @@ def save_settings(request, workspace, membership):
     if 'ideal_industries' in data:
         settings.ideal_industries = _json.dumps(data['ideal_industries'])
 
-    for field in ('resend_api_key', 'resend_from_email', 'resend_webhook_secret',
-                  'reply_to_domain', 'signature',
+    for field in ('resend_api_key', 'from_email', 'resend_webhook_secret',
+                  'reply_to_domain', 'signature', 'prospeo_api_key',
                   'outreach_subject', 'outreach_body'):
         if field in data:
             setattr(settings, field, data[field])
@@ -1406,13 +2193,15 @@ def save_settings(request, workspace, membership):
 
     settings.save()
 
-    # Recalculate heat for workspace records only
-    for obj in Contact.objects.filter(workspace=workspace, heat_override=False):
-        obj.heat = auto_heat(obj, settings)
-        obj.save(update_fields=['heat'])
-    for obj in Company.objects.filter(workspace=workspace, heat_override=False):
-        obj.heat = auto_heat(obj, settings)
-        obj.save(update_fields=['heat'])
+    # Recalculate heat for workspace records in the background — a large
+    # workspace takes longer than the request timeout, which used to kill the
+    # save with a 500 even though the settings themselves had been stored.
+    import threading
+    from django.db import transaction
+    from crm.tasks import recalculate_heat
+    transaction.on_commit(lambda: threading.Thread(
+        target=recalculate_heat, args=(workspace.pk,), daemon=True,
+    ).start())
 
     return JsonResponse({'ok': True})
 
@@ -1554,6 +2343,11 @@ def upload_email_image(request, workspace, membership):
     img_file = request.FILES.get('image')
     if not img_file:
         return JsonResponse({'error': 'No file provided'}, status=400)
+    from .uploads import clean_image
+    try:
+        img_file = clean_image(img_file)
+    except ValueError as exc:
+        return JsonResponse({'error': str(exc)}, status=400)
     try:
         img = EmailImage.objects.create(
             workspace=workspace,
@@ -1597,34 +2391,45 @@ def send_email(request, model_type, pk, workspace, membership):
     if not subject or not body:
         return JsonResponse({'error': 'Subject and message are required'}, status=400)
 
-    import resend
-    resend.api_key = cfg.resend_api_key
+    from .services.resend import send as _resend_send
+    from .unsubscribe import (
+        suppressed_reason as _suppressed,
+        unsubscribe_headers as _unsub_headers,
+    )
     profile   = UserProfile.get_for_user(request.user)
-    from_addr = profile.from_email or cfg.resend_from_email or 'WVVYphone <noreply@wvvy.pro>'
+    from_addr = _from_address(cfg, profile, default='MegaReach <noreply@megareach.app>')
+
+    # Composed by a person, but still commercial mail to a contact, so an opt-out
+    # is honoured here too.
+    blocked = _suppressed(obj)
+    if blocked == 'unsubscribed':
+        return JsonResponse(
+            {'error': 'This contact unsubscribed — they cannot be emailed.'}, status=400,
+        )
 
     import uuid as _uuid
     from .models import EmailThread
-    msg_id = f'<{_uuid.uuid4()}@wvvy.pro>'
-
-    msg = {
-        'from':    from_addr,
-        'to':      [obj.email],
-        'subject': subject,
-        'text':    body,
-        'headers': {'Message-ID': msg_id},
-        'tags':    [
-            {'name': 'model_type', 'value': 'contact'},
-            {'name': 'object_id',  'value': str(pk)},
-        ],
-    }
+    msg_id       = f'<{_uuid.uuid4()}@wvvy.pro>'
     reply_domain = cfg.reply_to_domain or INBOUND_DOMAIN
-    msg['reply_to'] = f'reply+{pk}@{reply_domain}'
 
     try:
-        resend.Emails.send(msg)
-    except Exception:
+        _resend_send(
+            cfg.resend_api_key,
+            from_addr=from_addr,
+            to=[obj.email],
+            subject=subject,
+            html=_email_body_to_html(body),
+            text=body,
+            reply_to=f'reply+{pk}@{reply_domain}',
+            headers={
+                'Message-ID': msg_id,
+                **_unsub_headers(obj),
+            },
+            custom_variables={'model_type': 'contact', 'object_id': str(pk)},
+        )
+    except Exception as exc:
         logger.exception('send_email failed')
-        return JsonResponse({'error': 'Failed to send email'}, status=500)
+        return JsonResponse({'error': f'Failed to send email: {exc}'}, status=500)
 
     EmailThread.objects.create(
         contact=obj, message_id=msg_id,
@@ -1641,7 +2446,7 @@ def send_email(request, model_type, pk, workspace, membership):
         date            = date.today(),
         summary         = f'Email sent: {subject}',
         notes           = body[:500],
-        logged_by       = 'WVVYphone (Resend)',
+        logged_by       = 'MegaReach (Resend)',
     )
     if not obj.heat_override:
         obj.heat = auto_heat(obj, cfg)
@@ -1661,51 +2466,304 @@ def send_email(request, model_type, pk, workspace, membership):
     })
 
 
-# ── Resend webhook (email open tracking) ──────────────────────────────────────
+# ── Resend webhook (email open tracking) ────────────────────────────
+
+def _verify_svix_signature(secret, headers, body_bytes):
+    """
+    Verify a Resend (Svix) webhook signature.
+
+    Resend signs webhooks with Svix: the signed content is
+    "{svix-id}.{svix-timestamp}.{raw-body}" and the signature header holds one
+    or more space-separated "v1,<base64-hmac-sha256>" entries. The secret is a
+    "whsec_<base64-key>" string. Returns True only on a constant-time match.
+    """
+    import base64, hashlib, hmac
+    svix_id  = headers.get('webhook-id')        or headers.get('svix-id')
+    svix_ts  = headers.get('webhook-timestamp') or headers.get('svix-timestamp')
+    svix_sig = headers.get('webhook-signature') or headers.get('svix-signature')
+    if not (svix_id and svix_ts and svix_sig):
+        return False
+    key_part = secret.split('_', 1)[1] if secret.startswith('whsec_') else secret
+    try:
+        key = base64.b64decode(key_part)
+    except Exception:
+        return False
+    signed   = f'{svix_id}.{svix_ts}.{body_bytes.decode("utf-8", "replace")}'.encode('utf-8')
+    expected = base64.b64encode(hmac.new(key, signed, hashlib.sha256).digest()).decode()
+    # The header may carry several versioned signatures; match any "v1," entry.
+    for part in svix_sig.split():
+        _, _, sig = part.partition(',')
+        if sig and hmac.compare_digest(sig, expected):
+            return True
+    return False
+
+
+def _resend_tags_to_dict(tags):
+    """Resend echoes send-time tags as {name: value} or [{name, value}]."""
+    if isinstance(tags, dict):
+        return tags
+    out = {}
+    if isinstance(tags, list):
+        for t in tags:
+            if isinstance(t, dict) and 'name' in t:
+                out[t['name']] = t.get('value')
+    return out
+
+
+def _contacts_for_event(data):
+    """
+    The contacts an event refers to.
+
+    Send-time tags are authoritative and carry the contact's pk, but only three of
+    the send paths set them — AI replies and drip sends do not — so the recipient
+    address is the fallback.
+
+    Matching on address can return contacts in more than one workspace, and for a
+    bounce or complaint that is correct rather than a bug: a mailbox that
+    permanently rejects mail rejects it for everyone, so every copy of that
+    address should stop being mailed.
+
+    @param data: dict The event's `data` object.
+    @returns: list[crm.models.Contact]
+    """
+    tags = _resend_tags_to_dict(data.get('tags'))
+    # A test send or an admin report has no contact behind it. Matching it by
+    # address would let a typo'd test address, or an admin who is also a contact,
+    # suppress or score an open on a real lead.
+    if tags.get('model_type') in (TEST_SEND_TAG, 'batch_report', 'weekly_report'):
+        return []
+    if tags.get('model_type') in ('contact', 'newsletter') and tags.get('object_id'):
+        try:
+            contact = Contact.objects.filter(pk=int(tags['object_id'])).first()
+            if contact:
+                return [contact]
+        except (ValueError, TypeError):
+            pass
+
+    recipients = data.get('to') or []
+    if isinstance(recipients, str):
+        recipients = [recipients]
+    addresses = [a.strip() for a in recipients if isinstance(a, str) and a.strip()]
+    if not addresses:
+        return []
+    return list(Contact.objects.filter(email__in=addresses))
+
+
+def _mark_send(data, contact, **fields):
+    """
+    Flag the VariantSend an event belongs to.
+
+    Matched on Resend's own message id where we have it. The fallback to the
+    contact's most recent send is a guess, and wrong once two campaigns run at
+    once, so it is only used when the id is missing — which is the case for sends
+    made before that column existed.
+
+    @param data: dict The event's `data` object.
+    @param contact: crm.models.Contact
+    @param fields: Field values to set on the matched send.
+    """
+    if _resend_tags_to_dict(data.get('tags')).get('model_type') == 'newsletter':
+        return
+    email_id = (data.get('email_id') or '').strip()
+    send = None
+    if email_id:
+        send = VariantSend.objects.filter(resend_email_id=email_id).first()
+    if send is None:
+        send = VariantSend.objects.filter(contact=contact).order_by('-sent_at').first()
+    if send is None:
+        return
+    for name, value in fields.items():
+        setattr(send, name, value)
+    send.save(update_fields=list(fields))
+
 
 @csrf_exempt
 @require_POST
 def resend_webhook(request):
-    payload    = json.loads(request.body)
-    event_type = payload.get('type')
+    """
+    Receives Resend event webhooks.
 
-    if event_type == 'email.opened':
-        data     = payload.get('data', {})
-        tags     = {t['name']: t['value'] for t in data.get('tags', [])}
-        obj_type = tags.get('model_type')
-        obj_id   = tags.get('object_id')
+    Open, click, bounce, and complaint events are acted on. `email.opened` logs a TouchPoint and re-scores the
+    contact's heat. `email.bounced` and `email.complained` suppress the contact,
+    which is the whole point of subscribing to them: continuing to mail an address
+    the receiving server rejected, or someone who reported the message as spam, is
+    among the quickest ways to lose a sending domain. Other event types are
+    accepted and ignored so Resend does not retry them.
 
-        if obj_type == 'contact' and obj_id:
+    Payload shape (see resend.com/docs/webhooks/emails/bounced):
+      {
+        "type": "email.bounced",
+        "data": {
+          "email_id": "...", "to": ["..."], "subject": "...",
+          "bounce": {"type": "Permanent", "subType": "Suppressed", "message": "..."},
+          "tags": {"model_type": "contact", "object_id": "<pk>"}
+        }
+      }
+
+    The signature is verified against the resolved contact's workspace secret when
+    one is set. Without a secret this endpoint is unauthenticated, and anyone who
+    knows the URL could suppress a workspace's list by posting fake bounces — so
+    the secret should always be configured in production.
+    """
+    from django.utils import timezone as _tz
+
+    raw = request.body
+    try:
+        event = json.loads(raw)
+    except Exception:
+        return JsonResponse({'ok': True})
+
+    # Resend sends one event per request, but accept a list defensively.
+    events = event if isinstance(event, list) else [event]
+
+    handled = {'email.opened', 'email.clicked', 'email.bounced', 'email.complained'}
+
+    for ev in events:
+        event_type = ev.get('type')
+        if event_type not in handled:
+            continue
+
+        data     = ev.get('data') or {}
+        if event_type == 'email.opened' and _resend_tags_to_dict(data.get('tags')).get('model_type') == 'newsletter':
+            continue
+        contacts = _contacts_for_event(data)
+        if not contacts:
+            continue
+
+        cfg = HeatSettings.get_for_workspace(contacts[0].workspace)
+        if cfg.resend_webhook_secret:
+            if not _verify_svix_signature(cfg.resend_webhook_secret, request.headers, raw):
+                return JsonResponse({'error': 'Invalid signature'}, status=400)
+
+        for contact in contacts:
             try:
-                obj    = Contact.objects.get(pk=int(obj_id))
-                ws_cfg = HeatSettings.get_for_workspace(obj.workspace)
-
-                # Verify signature using the correct workspace's secret
-                if ws_cfg.resend_webhook_secret:
-                    try:
-                        from svix.webhooks import Webhook
-                        wh = Webhook(ws_cfg.resend_webhook_secret)
-                        wh.verify(request.body, dict(request.headers))
-                    except Exception:
-                        return JsonResponse({'error': 'Invalid signature'}, status=400)
-
-                ct = ContentType.objects.get_for_model(Contact)
-                TouchPoint.objects.create(
-                    content_type    = ct,
-                    object_id       = obj.pk,
-                    touchpoint_type = 'email',
-                    date            = date.today(),
-                    summary         = 'Email opened',
-                    notes           = f'Subject: {data.get("subject", "")}',
-                    logged_by       = 'Resend (auto)',
-                )
-                if not obj.heat_override:
-                    obj.heat = auto_heat(obj, ws_cfg)
-                    obj.save(update_fields=['heat'])
-            except Contact.DoesNotExist:
-                pass
+                if event_type == 'email.opened':
+                    _handle_open(data, contact, cfg)
+                elif event_type == 'email.clicked':
+                    _handle_click(data, contact)
+                elif event_type == 'email.bounced':
+                    _handle_bounce(data, contact)
+                else:
+                    _handle_complaint(data, contact)
+            except Exception:
+                # One malformed event must not cost us the rest of the batch, and
+                # a non-2xx here makes Resend retry the whole payload.
+                logger.exception('resend_webhook: %s failed for contact %s',
+                                 event_type, contact.pk)
 
     return JsonResponse({'ok': True})
+
+
+def _handle_click(data, contact):
+    """Record one clicked-email flag, matched strictly to the provider message."""
+    if _resend_tags_to_dict(data.get('tags')).get('model_type') == 'newsletter':
+        return
+    from django.utils import timezone as _tz
+    email_id = (data.get('email_id') or '').strip()
+    if not email_id:
+        return
+    VariantSend.objects.filter(
+        workspace=contact.workspace, contact=contact,
+        resend_email_id=email_id, clicked=False,
+    ).update(clicked=True, clicked_at=_tz.now())
+
+
+def _handle_open(data, contact, cfg):
+    """Record an open and re-score heat."""
+    from django.utils import timezone as _tz
+
+    ct = ContentType.objects.get_for_model(Contact)
+    TouchPoint.objects.create(
+        content_type    = ct,
+        object_id       = contact.pk,
+        touchpoint_type = 'email',
+        date            = date.today(),
+        summary         = 'Email opened',
+        notes           = f'Subject: {data.get("subject", "")}',
+        logged_by       = 'Resend (auto)',
+    )
+    _mark_send(data, contact, opened=True, opened_at=_tz.now())
+    if not contact.heat_override:
+        contact.heat = auto_heat(contact, cfg)
+        contact.save(update_fields=['heat'])
+
+
+def _handle_bounce(data, contact):
+    """
+    Suppress an address the receiving server rejected.
+
+    Only a `Permanent` bounce suppresses. The event fires for temporary failures
+    too, and a full mailbox or a server having a bad afternoon is not a reason to
+    stop mailing a real prospect for good — those are recorded and left alone.
+    """
+    from django.utils import timezone as _tz
+
+    bounce    = data.get('bounce') or {}
+    kind      = str(bounce.get('type') or '').strip().lower()
+    sub_type  = str(bounce.get('subType') or '').strip()
+    message   = str(bounce.get('message') or '').strip()
+    permanent = kind == 'permanent'
+
+    _mark_send(data, contact, bounced=True, bounced_at=_tz.now())
+
+    detail = ' — '.join(part for part in [sub_type, message] if part)[:500]
+
+    if permanent and not contact.email_bounced:
+        contact.email_bounced       = True
+        contact.email_bounced_at    = _tz.now()
+        contact.email_bounce_reason = detail
+        contact.save(update_fields=[
+            'email_bounced', 'email_bounced_at', 'email_bounce_reason',
+        ])
+
+    ContactLogEntry.objects.create(
+        workspace   = contact.workspace,
+        contact     = contact,
+        entry_type  = 'email',
+        occurred_at = _tz.now(),
+        summary     = (
+            f'{"Hard" if permanent else "Soft"} bounce'
+            + (f' ({detail})' if detail else '')
+            + ('. Address suppressed.' if permanent else '. Not suppressed — temporary.')
+        )[:1000],
+    )
+
+
+def _handle_complaint(data, contact):
+    """
+    Suppress someone who reported the message as spam.
+
+    Also sets `unsubscribed`, because a complaint is at least as strong a request
+    to stop as using the unsubscribe link, and any code path that only checks the
+    opt-out flag should honour it too.
+    """
+    from django.utils import timezone as _tz
+
+    _mark_send(data, contact, unsubscribed=True, unsubscribed_at=_tz.now(),
+               complained=True, complained_at=_tz.now())
+
+    fields = []
+    if not contact.complained:
+        contact.complained    = True
+        contact.complained_at = _tz.now()
+        fields += ['complained', 'complained_at']
+    if not contact.unsubscribed:
+        contact.unsubscribed    = True
+        contact.unsubscribed_at = _tz.now()
+        fields += ['unsubscribed', 'unsubscribed_at']
+    if not contact.drip_sequence_stopped:
+        contact.drip_sequence_stopped = True
+        fields.append('drip_sequence_stopped')
+    if fields:
+        contact.save(update_fields=fields)
+
+    ContactLogEntry.objects.create(
+        workspace   = contact.workspace,
+        contact     = contact,
+        entry_type  = 'email',
+        occurred_at = _tz.now(),
+        summary     = 'Reported the email as spam. Suppressed from all further sending.',
+    )
 
 
 # ── Manual "Mark Replied" ─────────────────────────────────────────────────────
@@ -1787,11 +2845,26 @@ def _handle_inbound(request):
     # Resend inbound webhook exposes message_id as a top-level field (not in headers).
     inbound_message_id = payload.get('message_id', '')
 
-    # Resend's inbound webhook does NOT include body text — only metadata.
-    # Body must be fetched later via the Resend API once we have the contact's API key.
-    body = (payload.get('text') or payload.get('Text') or
+    body = (payload.get('TextBody') or payload.get('text') or payload.get('Text') or
             payload.get('plain_body') or payload.get('body') or
-            payload.get('html') or payload.get('Html') or '')
+            payload.get('HtmlBody') or payload.get('html') or payload.get('Html') or '')
+
+    # Resend inbound webhooks don't include body — fetch it from the Resend API.
+    if not body and email_id:
+        resend_inbound_key = os.environ.get('RESEND_INBOUND_KEY', '')
+        if resend_inbound_key:
+            try:
+                import requests as _req
+                r = _req.get(
+                    f'https://api.resend.com/emails/receiving/{email_id}',
+                    headers={'Authorization': f'Bearer {resend_inbound_key}'},
+                    timeout=10,
+                )
+                if r.ok:
+                    d = r.json()
+                    body = d.get('text') or d.get('html') or ''
+            except Exception:
+                pass
 
     # Extract plain sender email
     m = re.search(r'[\w.+%-]+@[\w.-]+\.[a-z]{2,}', from_raw, re.I)
@@ -1820,21 +2893,7 @@ def _handle_inbound(request):
     if contact is None:
         return JsonResponse({'ok': True, 'skipped': 'no matching contact'})
 
-    # Resend inbound webhook omits body by design — fetch via the receiving API.
-    if not body and email_id:
-        try:
-            import requests as _requests
-            cfg_ws = HeatSettings.get_for_workspace(contact.workspace)
-            _resp = _requests.get(
-                f'https://api.resend.com/emails/receiving/{email_id}',
-                headers={'Authorization': f'Bearer {cfg_ws.resend_api_key}'},
-                timeout=10,
-            )
-            email_obj = _resp.json()
-            if isinstance(email_obj, dict):
-                body = email_obj.get('text') or email_obj.get('html') or ''
-        except Exception:
-            pass
+    # Body must be present in the webhook payload; no external API fetch needed.
 
     if not body:
         body = f'[Lead replied to outreach email. Subject: "{subject}"]'
@@ -1889,6 +2948,21 @@ def _handle_inbound(request):
     if update_fields:
         contact.save(update_fields=update_fields)
 
+    # Update VariantSend reply outcome
+    try:
+        from django.utils import timezone as _tz
+        vs = VariantSend.objects.filter(contact=contact).order_by('-sent_at').first()
+        if vs and not vs.replied:
+            vs_fields = ['replied', 'replied_at']
+            vs.replied    = True
+            vs.replied_at = _tz.now()
+            if intent == 'interested':
+                vs.reply_was_positive = True
+                vs_fields.append('reply_was_positive')
+            vs.save(update_fields=vs_fields)
+    except Exception:
+        pass
+
     # Log touchpoint
     ct = ContentType.objects.get_for_model(Contact)
     TouchPoint.objects.create(
@@ -1920,6 +2994,14 @@ def _handle_inbound(request):
         update_outcome_scores_for_contact(contact)
     except Exception:
         pass  # never break inbound flow due to training pipeline errors
+
+    # Evaluate A/B auto-winner after a reply
+    if contact.campaign_id:
+        try:
+            from .campaigns import evaluate_auto_winner
+            evaluate_auto_winner(contact.campaign)
+        except Exception:
+            pass
 
     return JsonResponse({'ok': True, 'contact_id': contact.pk})
 
@@ -1983,7 +3065,6 @@ def _detect_intent(body):
 def _send_ai_reply(contact, inbound_subject, inbound_message_id, inbound_in_reply_to=''):
     """Generate a Claude reply and send it via Resend. Never raises — logs failures instead."""
     import uuid as _uuid, os, anthropic, logging
-    import resend as resend_sdk
     from .models import EmailThread, AICallLog
 
     log = logging.getLogger(__name__)
@@ -2030,7 +3111,7 @@ def _send_ai_reply(contact, inbound_subject, inbound_message_id, inbound_in_repl
 
     # Use workspace-level from address, fall back to owner profile
     owner_profile = UserProfile.get_for_user(workspace.owner)
-    from_addr     = cfg.resend_from_email or owner_profile.from_email or 'noreply@wvvy.pro'
+    from_addr     = cfg.from_email or owner_profile.from_email or 'noreply@wvvy.pro'
 
     # Parse sender's display name for the system prompt
     import re as _re
@@ -2149,16 +3230,17 @@ def _send_ai_reply(contact, inbound_subject, inbound_message_id, inbound_in_repl
     _do_send_ai_email(
         contact, reply_text, reply_subject,
         inbound_message_id, in_reply_to_header, inbound_in_reply_to,
-        cfg, from_addr, resend_sdk, call_log,
+        cfg, from_addr, call_log,
     )
 
 
 def _do_send_ai_email(contact, reply_text, reply_subject, inbound_message_id,
-                      in_reply_to_header, inbound_in_reply_to, cfg, from_addr, resend_sdk, call_log):
+                      in_reply_to_header, inbound_in_reply_to, cfg, from_addr, call_log):
     """Send an AI-generated email via Resend and update all tracking state."""
     import uuid as _uuid
     from django.utils import timezone as _tz
     from .models import EmailThread
+    from .services.resend import send as _resend_send
 
     new_message_id = f'<{_uuid.uuid4()}@wvvy.pro>'
 
@@ -2171,24 +3253,39 @@ def _do_send_ai_email(contact, reply_text, reply_subject, inbound_message_id,
             _refs.append(r)
     references = ' '.join(_refs)
 
-    reply_to_tag = f'reply+{contact.pk}@{INBOUND_DOMAIN}'
-    resend_sdk.api_key = cfg.resend_api_key
+    from .unsubscribe import (
+        suppressed_reason as _suppressed,
+        unsubscribe_headers as _unsub_headers,
+    )
 
-    thread_headers = {'Message-ID': new_message_id}
+    # This function serves both AI replies and proactive follow-ups, so an opt-out
+    # has to stop it. A contact who unsubscribes mid-sequence would otherwise keep
+    # receiving automated mail, which is the exact behaviour the opt-out promises
+    # to end.
+    blocked = _suppressed(contact)
+    if blocked:
+        call_log.response += f'\n\nSKIPPED: {blocked}'
+        call_log.save(update_fields=['response'])
+        return
+
+    reply_to_tag   = _reply_address(contact, cfg)
+    thread_headers = {'Message-ID': new_message_id, **_unsub_headers(contact)}
     if in_reply_to_header:
         thread_headers['In-Reply-To'] = in_reply_to_header
     if references:
         thread_headers['References'] = references
 
     try:
-        resend_sdk.Emails.send({
-            'from':     from_addr,
-            'to':       [contact.email],
-            'subject':  reply_subject,
-            'text':     reply_text,
-            'reply_to': reply_to_tag,
-            'headers':  thread_headers,
-        })
+        _resend_send(
+            cfg.resend_api_key,
+            from_addr=from_addr,
+            to=[contact.email],
+            subject=reply_subject,
+            html=_email_body_to_html(reply_text),
+            text=reply_text,
+            reply_to=reply_to_tag,
+            headers=thread_headers,
+        )
     except Exception as e:
         call_log.response += f'\n\nSEND ERROR: {e}'
         call_log.flagged   = True
@@ -2212,7 +3309,6 @@ def _do_send_ai_email(contact, reply_text, reply_subject, inbound_message_id,
 def _send_ai_followup(contact):
     """Send a proactive follow-up email to a contact who hasn't replied. Never raises."""
     import uuid as _uuid, os, anthropic, logging
-    import resend as resend_sdk
     from django.utils import timezone as _tz
     from .models import EmailThread, AICallLog
 
@@ -2253,7 +3349,7 @@ def _send_ai_followup(contact):
 
     booking_url  = cfg.calendar_booking_url or ''
     owner_profile = UserProfile.get_for_user(workspace.owner)
-    from_addr     = cfg.resend_from_email or owner_profile.from_email or 'noreply@wvvy.pro'
+    from_addr     = cfg.from_email or owner_profile.from_email or 'noreply@wvvy.pro'
 
     import re as _re
     name_match   = _re.match(r'^([^<]+)<', from_addr)
@@ -2343,19 +3439,89 @@ def _send_ai_followup(contact):
         contact, reply_text, reply_subject,
         '',          # no inbound_message_id for proactive follow-ups
         in_reply_to, in_reply_to,
-        cfg, from_addr, resend_sdk, call_log,
+        cfg, from_addr, call_log,
     )
 
 
 # ── Email template renderer ───────────────────────────────────────────────────
 
-def _render_template(template, contact, workspace=None):
-    """Replace {{variable}} placeholders with contact field values."""
+def _email_body_to_html(body):
+    """
+    Build an HTML version of an email body so the rendered email matches what
+    the user typed in the textarea.
+
+    - If `body` already contains HTML markup (e.g. `<p>`, `<a>`, `<img>`), it
+      is passed through unchanged so user-authored HTML still works.
+    - Otherwise the body is HTML-escaped and newlines are converted to <br>,
+      preserving paragraphs and line breaks across all email clients.
+    """
+    import html as _html
+    import re as _re
+    if not body:
+        return ''
+    # Heuristic: a `<` followed by a letter or `/` strongly implies HTML.
+    if _re.search(r'<\s*[a-zA-Z/]', body):
+        return body
+    return _html.escape(body).replace('\r\n', '\n').replace('\n', '<br>\n')
+
+
+def _inject_tracking_pixel(html, tracking_url):
+    """
+    Place the open-tracking pixel inside the document body.
+
+    Appending to the end of the string is correct for an HTML fragment, which is
+    what a typed body compiles to. It is wrong for a full document: anything
+    after `</html>` sits outside the document, and clients that reflow such
+    markup can surface the image as stray content at the end of the email. So
+    when there is a closing body tag, the pixel goes before it.
+    """
+    import re as _re
+    pixel = f'<img src="{tracking_url}" width="1" height="1" alt="" style="display:none;" />'
+    match = _re.search(r'</body\s*>', html, _re.IGNORECASE)
+    if match:
+        return html[:match.start()] + pixel + html[match.start():]
+    return html + pixel
+
+
+def _variant_email_parts(variant, contact, workspace, extra=None):
+    """
+    The two MIME parts for a variant, with merge fields resolved.
+
+    Returns `(html, text)`. A designed variant carries its own built HTML and a
+    separately authored plain-text alternative, so neither is derived from the
+    other. A typed variant still gets its text converted to HTML for newline
+    preservation, which is the long-standing behaviour.
+
+    `extra` passes per-send values through to both parts, so the footer's
+    unsubscribe link is the same in the HTML and the text alternative.
+    """
+    text = _render_template(variant.body, contact, workspace, extra=extra)
+    if variant.is_designed:
+        html = _render_template(variant.body_html, contact, workspace, extra=extra)
+    else:
+        html = _email_body_to_html(text)
+    return html, text
+
+
+def _render_template(template, contact, workspace=None, extra=None):
+    """
+    Replace {{variable}} placeholders with contact field values.
+
+    `extra` overrides or adds values for one send — used for anything that is
+    specific to the message rather than the contact, such as an unsubscribe link
+    attributed to the email that prompted it.
+
+    {{unsubscribe_url}} always resolves, so a designed email's footer link can
+    never go out as literal braces.
+    """
+    from .unsubscribe import unsubscribe_url as _unsub_url
+
     first_name   = (contact.name or '').split()[0] if contact.name else ''
     cfg          = HeatSettings.get_for_workspace(workspace) if workspace else HeatSettings()
     meeting_link = cfg.calendar_booking_url or ''
     signature    = cfg.signature or ''
-    for key, val in {
+
+    values = {
         '{{name}}':         contact.name or '',
         '{{first_name}}':   first_name,
         '{{company}}':      contact.company or '',
@@ -2364,119 +3530,223 @@ def _render_template(template, contact, workspace=None):
         '{{location}}':     contact.location or '',
         '{{meeting_link}}': meeting_link,
         '{{signature}}':    signature,
-    }.items():
+    }
+    # Only mint a token when the template actually asks for one, so rendering a
+    # body with no footer link stays a read-only operation.
+    if '{{unsubscribe_url}}' in template and '{{unsubscribe_url}}' not in (extra or {}):
+        values['{{unsubscribe_url}}'] = _unsub_url(contact)
+    if extra:
+        values.update(extra)
+
+    for key, val in values.items():
         template = template.replace(key, val)
     return template
+
+
+# ── Unsubscribe (public, no auth — clicked from an inbox) ─────────────────────
+
+@csrf_exempt
+@require_http_methods(['GET', 'POST'])
+def unsubscribe(request, token):
+    """
+    Record an opt-out.
+
+    POST is the one-click path: Gmail and Yahoo POST here directly when the
+    recipient uses their unsubscribe button, and expect the opt-out to be honoured
+    with no confirmation step. It is CSRF-exempt because the request originates
+    from the mailbox provider, which has no token of ours.
+
+    GET is a human clicking the footer link, and deliberately does *not* opt them
+    out — it shows a confirm button that POSTs. Mail clients and security scanners
+    follow links in email, so opting out on GET quietly loses leads to a link
+    checker.
+    """
+    from django.http import HttpResponse
+    from django.utils import timezone as _tz
+
+    if token == TEST_UNSUBSCRIBE_TOKEN:
+        return HttpResponse(
+            _unsubscribe_page(
+                'This was a test email',
+                'In a real send this link unsubscribes the recipient. Nothing has changed.',
+            ),
+            content_type='text/html; charset=utf-8',
+        )
+
+    contact = Contact.objects.filter(unsubscribe_token=token).first()
+    if contact is None:
+        return HttpResponse(
+            _unsubscribe_page(
+                'Link not recognised',
+                'This unsubscribe link is no longer valid. Reply to any of our emails '
+                'with "unsubscribe" and we will remove you.',
+            ),
+            content_type='text/html; charset=utf-8',
+            status=404,
+        )
+
+    if request.method == 'POST' and not contact.unsubscribed:
+        contact.unsubscribed = True
+        contact.unsubscribed_at = _tz.now()
+        contact.save(update_fields=['unsubscribed', 'unsubscribed_at'])
+
+        # Stop the AI drip as well. These are separate mechanisms and an opt-out
+        # that only halted campaign sends would keep the drip running.
+        if not contact.drip_sequence_stopped:
+            contact.drip_sequence_stopped = True
+            contact.save(update_fields=['drip_sequence_stopped'])
+
+        # Attribute it to the send that prompted it, so per-variant unsubscribe
+        # rates mean something when comparing A/B tracks.
+        send_token = (request.GET.get('s') or '').strip()
+        if send_token:
+            VariantSend.objects.filter(
+                open_tracking_token=send_token, contact=contact, unsubscribed=False,
+            ).update(unsubscribed=True, unsubscribed_at=_tz.now())
+
+        ContactLogEntry.objects.create(
+            workspace=contact.workspace, contact=contact,
+            entry_type='other', occurred_at=_tz.now(),
+            summary='Unsubscribed via the link in an email.',
+        )
+
+    if contact.unsubscribed:
+        return HttpResponse(
+            _unsubscribe_page(
+                'You have been unsubscribed',
+                f'{contact.email} will receive no further emails from us.',
+            ),
+            content_type='text/html; charset=utf-8',
+        )
+
+    return HttpResponse(
+        _unsubscribe_page(
+            'Unsubscribe',
+            f'Confirm that {contact.email} should receive no further emails from us.',
+            confirm=True,
+        ),
+        content_type='text/html; charset=utf-8',
+    )
+
+
+def _unsubscribe_page(heading, message, confirm=False):
+    """
+    A self-contained page for the opt-out flow.
+
+    No base template and no external assets on purpose: this is opened from an
+    inbox by someone who wants to leave, often on a phone and sometimes years
+    after the email was sent. It should render instantly and never depend on the
+    rest of the app.
+    """
+    from django.utils.html import escape
+
+    button = (
+        '<form method="post">'
+        '<button type="submit">Unsubscribe</button>'
+        '</form>'
+        if confirm else ''
+    )
+    return f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{escape(heading)}</title>
+<style>
+  body {{ margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center;
+          background:#f0f0e1; color:#1d2034; padding:24px;
+          font:16px/1.6 -apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif; }}
+  main {{ max-width:26rem; text-align:center; }}
+  h1 {{ font-size:1.35rem; font-weight:600; margin:0 0 .75rem; }}
+  p {{ margin:0 0 1.5rem; color:#5a6175; }}
+  button {{ background:#31374d; color:#f0f0e1; border:0; border-radius:2px; cursor:pointer;
+            font:500 .75rem/1.2 inherit; letter-spacing:.1em; padding:15px 28px; }}
+  button:hover {{ opacity:.88; }}
+</style></head>
+<body><main><h1>{escape(heading)}</h1><p>{escape(message)}</p>{button}</main></body></html>"""
 
 
 # ── Advanced Search (Apify) ───────────────────────────────────────────────────
 
 from datetime import datetime as _dt, timezone as _dt_tz
 
-_SENIORITY_OPTIONS = [
-    ('Founder', 'Founder'), ('Chairman', 'Chairman'), ('President', 'President'),
-    ('CEO', 'CEO'), ('CXO', 'CXO / C-Suite'), ('Executive', 'Executive'),
-    ('Vice President', 'Vice President'), ('Director', 'Director'), ('Head', 'Head'),
-    ('Manager', 'Manager'), ('Senior', 'Senior'), ('Junior', 'Junior'),
-    ('Entry Level', 'Entry Level'),
+from .services.apify_schema import (
+    COMPANY_COUNTRY_OPTIONS as _COMPANY_COUNTRY_OPTIONS,
+    COMPANY_SIZE_OPTIONS as _COMPANY_SIZE_OPTIONS,
+    INDUSTRY_OPTIONS as _INDUSTRY_OPTIONS,
+    REVENUE_OPTIONS as _REVENUE_OPTIONS,
+    SENIORITY_OPTIONS as _SENIORITY_OPTIONS,
+    SENIORITY_VALUES as _SENIORITY_VALUES,
+    match_country,
+    match_industry,
+)
+from .services.sic_codes import SIC_CODE_OPTIONS as _SIC_CODE_OPTIONS, SIC_CODES as _SIC_CODES
+
+# Actor fields that take an arbitrary list of strings, entered comma-separated.
+_APIFY_TEXT_LIST_FIELDS = [
+    'personTitle', 'companyDomain', 'companyCityPostalCode',
+    'webKeywords', 'technologyUsed', 'currentlyHiring',
 ]
 
-_FUNCTIONAL_OPTIONS = [
-    ('Admin', 'Admin'), ('Analytics', 'Analytics'), ('Applications', 'Applications'),
-    ('Cloud', 'Cloud'), ('Compliance', 'Compliance'), ('Controller', 'Controller'),
-    ('Customer Service', 'Customer Service'), ('Cyber Security', 'Cyber Security'),
-    ('Data Engineering', 'Data Engineering'), ('Devops', 'Devops'), ('Digital', 'Digital'),
-    ('Distribution', 'Distribution'), ('Engineering', 'Engineering'), ('Finance', 'Finance'),
-    ('Fraud', 'Fraud'), ('Hiring', 'Hiring'), ('HR', 'HR'),
-    ('Infrastructure', 'Infrastructure'), ('Inside Sales', 'Inside Sales'), ('IT', 'IT'),
-    ('Learning', 'Learning'), ('Legal', 'Legal'), ('Marketing', 'Marketing'),
-    ('Network Security', 'Network Security'), ('Operations', 'Operations'),
-    ('Product Management', 'Product Management'), ('Product Security', 'Product Security'),
-    ('Production', 'Production'), ('Purchase', 'Purchase'), ('Research', 'Research'),
-    ('Risk', 'Risk'), ('Sales', 'Sales'), ('Security', 'Security'),
-    ('Support', 'Support'), ('Testing', 'Testing'), ('Training', 'Training'),
-]
 
-_COMPANY_SIZE_OPTIONS = [
-    '0 - 1', '2 - 10', '11 - 50', '51 - 200', '201 - 500', '501 - 1000', '1001 - 5000', '5001 - 10000', '10000+',
-]
-
-_REVENUE_OPTIONS = [
-    '< 1M', '1M-10M', '11M-100M', '101M-500M', '501M-1B', '1B+',
-]
-
-_BUSINESS_MODEL_OPTIONS = ['Product', 'Services', 'Solutions']
-
-_EMAIL_STATUS_OPTIONS = [
-    ('verified',   'Verified'),
-    ('unverified', 'Unverified'),
-    ('all',        'All'),
-]
+def _dedupe(values):
+    """Drop duplicates while preserving order."""
+    seen, out = set(), []
+    for v in values:
+        if v and v not in seen:
+            seen.add(v)
+            out.append(v)
+    return out
 
 
 def _parse_apify_filters(post):
-    """Build Apify actor input dict from POST data."""
+    """
+    Build the Apify actor input dict from POST data.
+
+    Only fields the actor currently accepts are emitted — see
+    crm/services/apify_schema.py. Values for the actor's strict enum fields are
+    validated here and silently dropped when unrecognised, because a single bad
+    value makes the actor reject the entire run with HTTP 400.
+    """
     filters = {}
 
     def csv_list(key):
         val = post.get(key, '').strip()
         return [v.strip() for v in val.split(',') if v.strip()] if val else []
 
-    if post.get('firstName'):
-        filters['firstName'] = post['firstName'].strip()
-    if post.get('lastName'):
-        filters['lastName'] = post['lastName'].strip()
+    for field in _APIFY_TEXT_LIST_FIELDS:
+        values = csv_list(field)
+        if values:
+            filters[field] = values
 
-    titles = csv_list('personTitle')
-    if titles:
-        filters['personTitle'] = titles
+    # The actor expects two-letter state codes, e.g. CA / ON
+    states = [v.upper() for v in csv_list('companyState')]
+    if states:
+        filters['companyState'] = states
 
-    seniority = post.getlist('seniority')
+    seniority = [v for v in post.getlist('seniority') if v in _SENIORITY_VALUES]
     if seniority:
         filters['seniority'] = seniority
 
-    functional = post.getlist('functional')
-    if functional:
-        filters['functional'] = functional
+    sizes = [v for v in post.getlist('companyEmployeeSize') if v in _COMPANY_SIZE_OPTIONS]
+    if sizes:
+        filters['companyEmployeeSize'] = sizes
 
-    person_country = csv_list('personCountry')
-    if person_country:
-        filters['personCountry'] = person_country
-
-
-    email_status = post.get('contactEmailStatus', 'all')
-    if email_status and email_status != 'all':
-        filters['contactEmailStatus'] = email_status
-
-    company_domains = csv_list('companyDomain')
-    if company_domains:
-        filters['companyDomain'] = company_domains
-
-    company_country = csv_list('companyCountry')
-    if company_country:
-        filters['companyCountry'] = company_country
-
-
-    # industry is routed to industryKeywords (free-text) because the strict
-    # `industry` enum has ~479 exact LinkedIn values that users can't reliably type.
-    # Both the "industry" and "industryKeywords" inputs feed the same filter.
-    industry_kw = csv_list('industryKeywords') or csv_list('industry')
-    if industry_kw:
-        filters['industryKeywords'] = industry_kw
-
-    company_size = post.getlist('companyEmployeeSize')
-    if company_size:
-        filters['companyEmployeeSize'] = company_size
-
-    revenue = post.getlist('revenue')
+    revenue = [v for v in post.getlist('revenue') if v in _REVENUE_OPTIONS]
     if revenue:
         filters['revenue'] = revenue
 
-    business_model = post.getlist('businessModel')
-    if business_model:
-        filters['businessModel'] = business_model
+    sic_codes = _dedupe(v for v in post.getlist('sicCodes') if v in _SIC_CODES)
+    if sic_codes:
+        filters['sicCodes'] = sic_codes
 
-    filters['includeEmails'] = post.get('includeEmails') == 'true'
+    # Kept on the search but applied when leads are imported, not by the actor —
+    # see _actor_input in crm/services/apify.py.
+    industry = _dedupe(match_industry(v) for v in post.getlist('industry'))
+    if industry:
+        filters['industry'] = industry
+
+    countries = _dedupe(match_country(v) for v in post.getlist('companyCountry'))
+    if countries:
+        filters['companyCountry'] = countries
 
     try:
         total = int(post.get('totalResults', 1000))
@@ -2488,116 +3758,515 @@ def _parse_apify_filters(post):
     return filters
 
 
+# ── Lead Search (Prospeo) ─────────────────────────────────────────────────────
+
+_PROSPEO_IMPORT_MAX = 4000
+
+
+def _zerobounce_warning():
+    """Imports discard every lead they can't validate, so an empty ZeroBounce
+    balance silently wastes paid lookups. Surface it before that happens."""
+    from .services import zerobounce as _zb
+    credits = _zb.credit_balance()
+    if credits == 0:
+        return ('Email validation has no credits left. Imports are stopped until you top up '
+                'at zerobounce.net.')
+    if credits is not None and credits < _zb.LOW_CREDIT_THRESHOLD:
+        return (f'Email validation has {credits} credits left. A large import will run out '
+                f'partway through and stop.')
+    return None
+
+
 @workspace_required
-def advanced_search(request, workspace, membership):
-    from .models import ApifySearch, ApifyRun, ApifySchedule
-    from django.utils import timezone as _tz
-
-    banner = None
-
-    if request.method == 'POST':
-        action    = request.POST.get('action', '')
-        filters   = _parse_apify_filters(request.POST)
-        search_id = request.POST.get('search_id') or None
-        search    = None
-
-        if search_id:
-            try:
-                search = ApifySearch.objects.get(pk=search_id, user=request.user, workspace=workspace)
-                search.filters = filters
-                name = request.POST.get('search_name', '').strip()
-                if name:
-                    search.name = name
-                search.save()
-            except ApifySearch.DoesNotExist:
-                search = None
-
-        if action in ('save', 'save_schedule', 'run') and not search:
-            count = ApifySearch.objects.filter(user=request.user, workspace=workspace).count()
-            name  = request.POST.get('search_name', '').strip() or f'Search {count + 1}'
-            search = ApifySearch.objects.create(
-                user=request.user, workspace=workspace, name=name, filters=filters,
-            )
-
-        if action == 'save_schedule' and search:
-            cron_expr = request.POST.get('cron_expression', '0 9 * * 1').strip() or '0 9 * * 1'
-            schedule, _ = ApifySchedule.objects.get_or_create(
-                search=search,
-                defaults={'user': request.user, 'cron_expression': cron_expr},
-            )
-            schedule.cron_expression = cron_expr
-            schedule.is_active = True
-            try:
-                from croniter import croniter
-                schedule.next_run_at = _dt.fromtimestamp(
-                    croniter(cron_expr, _tz.now()).get_next(float), tz=_dt_tz.utc
-                )
-            except Exception:
-                pass
-            schedule.save()
-            from django.shortcuts import redirect as _redir
-            return _redir('advanced_search')
-
-        if action == 'run' and search:
-            try:
-                from .services.apify import trigger_apify_run
-                trigger_apify_run(search, request.user, 'manual', workspace)
-                banner = 'Search started — leads will appear in Cold Leads automatically when complete.'
-            except Exception as exc:
-                banner = f'Failed to start search: {exc}'
-
-        if action == 'save' and search:
-            banner = 'Search saved.'
-
-        from django.shortcuts import redirect as _redir
-        if banner:
-            request.session['advanced_search_banner'] = banner
-        return _redir('advanced_search')
-
-    banner = request.session.pop('advanced_search_banner', None)
-
-    searches = (
-        ApifySearch.objects
-        .filter(user=request.user, workspace=workspace)
-        .prefetch_related('runs', 'schedule')
-        .order_by('-created_at')
-    )
-
-    # Build a map of search_pk → latest task_job dict for the JS progress system.
-    # Only include jobs created in the last 7 days to keep the payload small.
-    import json as _json
+@ensure_csrf_cookie
+def prospeo_search_page(request, workspace, membership, schedule_mode=False):
     from .models import TaskJob
+    from .services import prospeo
+    cfg = HeatSettings.get_for_workspace(workspace)
+    # The latest import stays on screen for a day, finished or not, so a
+    # failure reason isn't lost by navigating away or reloading.
     from datetime import timedelta
     from django.utils import timezone as _tz
-
-    recent_jobs = (
+    latest_job = (
         TaskJob.objects
-        .filter(
-            workspace=workspace,
-            task_type='apify_import',
-            created_at__gte=_tz.now() - timedelta(days=7),
-        )
-        .select_related('apify_run__search')
+        .filter(workspace=workspace, task_type='prospeo_import',
+                created_at__gte=_tz.now() - timedelta(days=1))
+        .order_by('-created_at').first()
     )
-    task_jobs_by_search = {}
-    for tj in recent_jobs:
-        if tj.apify_run and tj.apify_run.search_id:
-            s_pk = tj.apify_run.search_id
-            # Keep most recent job per search
-            if s_pk not in task_jobs_by_search or tj.pk > task_jobs_by_search[s_pk]['id']:
-                task_jobs_by_search[s_pk] = tj.as_dict()
-
-    return render(request, 'crm/advanced_search.html', {
-        'searches':               searches,
-        'banner':                 banner,
-        'seniority_options':      _SENIORITY_OPTIONS,
-        'functional_options':     _FUNCTIONAL_OPTIONS,
-        'company_size_options':   _COMPANY_SIZE_OPTIONS,
-        'revenue_options':        _REVENUE_OPTIONS,
-        'business_model_options': _BUSINESS_MODEL_OPTIONS,
-        'email_status_options':   _EMAIL_STATUS_OPTIONS,
-        'task_jobs_json':         _json.dumps(task_jobs_by_search),
+    active_job = latest_job if latest_job and latest_job.status in ('pending', 'running') else None
+    return render(request, 'crm/prospeo_search.html', {
+        'schedule_mode':      schedule_mode,
+        'has_key':            bool(cfg.prospeo_api_key),
+        'zb_warning':         _zerobounce_warning(),
+        'campaigns':          list(
+            Campaign.objects.filter(workspace=workspace, status='active').values('id', 'name').order_by('name')
+        ),
+        'contact_lists':      list(
+            ContactList.objects.filter(workspace=workspace).values('id', 'name').order_by('name')
+        ),
+        'seniority_options':  prospeo.SENIORITY_OPTIONS,
+        'department_options': prospeo.DEPARTMENT_OPTIONS,
+        'headcount_options':  prospeo.HEADCOUNT_OPTIONS,
+        'funding_options':    prospeo.FUNDING_OPTIONS,
+        'industry_options':   prospeo.INDUSTRY_OPTIONS,
+        'experience_options': [0, 1, 2, 3, 5, 7, 10, 15, 20, 25, 30, 40],
+        'import_sizes':       [25, 50, 100, 200, 300, 400, 500, 1000, 2000, 3000, _PROSPEO_IMPORT_MAX],
+        'import_max':         _PROSPEO_IMPORT_MAX,
+        'active_job_id':      active_job.pk if active_job else '',
+        'latest_job':         latest_job.as_dict() if latest_job and not active_job else None,
+        'saved_searches':     _saved_search_rows(workspace),
     })
+
+
+def _saved_search_rows(workspace, searches=None):
+    """Saved Lead Searches as dicts for the page, with how many were imported from each."""
+    from django.db.models import Sum
+    from .models import ProspeoSearch
+    qs = searches if searches is not None else ProspeoSearch.objects.filter(workspace=workspace)
+    qs = qs.annotate(imported=Sum('import_jobs__leads_imported'))
+    return [{
+        'id':          s.pk,
+        'name':        s.name,
+        'filters':     s.filters,
+        'total_count': s.total_count,
+        'imported':    s.imported or 0,
+        'last_run_at': s.last_run_at.isoformat() if s.last_run_at else None,
+    } for s in qs]
+
+
+def _remember_search(workspace, user, form, total_count):
+    """Save (or refresh) the Lead Search for these filters; returns its row dict."""
+    from django.utils import timezone as _tz
+    from .models import ProspeoSearch
+    from .services import prospeo
+    search, created = ProspeoSearch.objects.get_or_create(
+        workspace=workspace, filters_hash=prospeo.form_hash(form),
+        defaults={'created_by': user, 'name': prospeo.summarize_form(form),
+                  'filters': prospeo.normalize_form(form)},
+    )
+    search.total_count = total_count
+    search.last_run_at = _tz.now()
+    search.save(update_fields=['total_count', 'last_run_at'])
+    return _saved_search_rows(workspace, ProspeoSearch.objects.filter(pk=search.pk))[0]
+
+
+@_api_workspace_required
+@require_POST
+def prospeo_saved_search_rename(request, pk, workspace, membership):
+    from .models import ProspeoSearch
+    name = (json.loads(request.body or '{}').get('name') or '').strip()
+    if not name:
+        return JsonResponse({'error': 'Give the search a name'}, status=400)
+    updated = ProspeoSearch.objects.filter(pk=pk, workspace=workspace).update(name=name[:200])
+    if not updated:
+        return JsonResponse({'error': 'Saved search not found'}, status=404)
+    return JsonResponse({'ok': True, 'name': name[:200]})
+
+
+@_api_workspace_required
+@require_POST
+def prospeo_saved_search_delete(request, pk, workspace, membership):
+    from .models import ProspeoSearch
+    deleted, _ = ProspeoSearch.objects.filter(pk=pk, workspace=workspace).delete()
+    if not deleted:
+        return JsonResponse({'error': 'Saved search not found'}, status=404)
+    return JsonResponse({'ok': True})
+
+
+@_api_workspace_required
+@require_POST
+def prospeo_search(request, workspace, membership):
+    """Preview one page (25) of Prospeo search results."""
+    from .services import prospeo
+    cfg = HeatSettings.get_for_workspace(workspace)
+    if not cfg.prospeo_api_key:
+        return JsonResponse({'error': 'Prospeo API key not configured — add it in Settings'}, status=400)
+
+    data = json.loads(request.body or '{}')
+    try:
+        page = max(1, int(data.get('page', 1)))
+        results, pagination = prospeo.search(cfg.prospeo_api_key, data.get('filters') or {}, page)
+    except prospeo.ProspeoError as exc:
+        # 400, not 502: Railway's edge swaps 5xx bodies for its own error page,
+        # which would hide this message from the user.
+        return JsonResponse({'error': str(exc), 'code': exc.code}, status=400)
+    except (TypeError, ValueError):
+        return JsonResponse({'error': 'Invalid search request', 'code': 'BAD_INPUT'}, status=400)
+
+    people = [prospeo.preview_row(r) for r in results]
+    known = set(Contact.objects.filter(
+        workspace=workspace, prospeo_id__in=[p['id'] for p in people if p['id']],
+    ).values_list('prospeo_id', flat=True))
+    for p in people:
+        p['in_crm'] = p['id'] in known
+
+    total_count = pagination.get('total_count') or 0
+    # Every new search is remembered so it can be re-run or imported from later
+    saved = _remember_search(workspace, request.user, data.get('filters') or {}, total_count) \
+        if page == 1 else None
+
+    return JsonResponse({
+        'people':      people,
+        'total_count': total_count,
+        'total_pages': pagination.get('total_page') or 0,
+        'search':      saved,
+    })
+
+
+@_api_workspace_required
+def prospeo_suggest(request, workspace, membership):
+    """Free autocomplete for filter values that must match Prospeo's strings exactly."""
+    from .services import prospeo
+    cfg   = HeatSettings.get_for_workspace(workspace)
+    kind  = request.GET.get('kind', '')
+    query = request.GET.get('q', '').strip()
+    if not cfg.prospeo_api_key:
+        return JsonResponse({'suggestions': [], 'error': 'Prospeo API key not configured — add it in Settings'})
+    if kind not in prospeo.SUGGESTION_KINDS or len(query) < 2:
+        return JsonResponse({'suggestions': []})
+    try:
+        return JsonResponse({'suggestions': prospeo.suggestions(cfg.prospeo_api_key, kind, query)[:15]})
+    except prospeo.ProspeoError as exc:
+        return JsonResponse({'suggestions': [], 'error': str(exc)})
+
+
+@_api_workspace_required
+@require_POST
+def prospeo_import(request, workspace, membership):
+    """
+    Start a background Prospeo import into the hopper. Body: {filters, count}
+    or {search_id, count} to import the top `count` new matches, or
+    {person_ids} for specific people; optional campaign_id and list_id.
+    """
+    from .models import ProspeoSearch, TaskJob
+    from .services import prospeo
+    from .services.prospeo_budget import snapshot
+    cfg = HeatSettings.get_for_workspace(workspace)
+    if not cfg.prospeo_api_key:
+        return JsonResponse({'error': 'Prospeo API key not configured — add it in Settings'}, status=400)
+
+    data       = json.loads(request.body or '{}')
+    form       = data.get('filters') or {}
+    search     = None
+    if data.get('search_id'):
+        search = ProspeoSearch.objects.filter(pk=data['search_id'], workspace=workspace).first()
+        if search is None:
+            return JsonResponse({'error': 'Saved search not found'}, status=404)
+        if not form:
+            form = search.filters
+    person_ids = [str(pid) for pid in (data.get('person_ids') or []) if pid][:_PROSPEO_IMPORT_MAX]
+    try:
+        if not person_ids and data.get('count') == 'max':
+            count = prospeo.availability(cfg.prospeo_api_key)['max_contacts']
+            if count == 0:
+                return JsonResponse({'error': 'No Prospeo allowance or credits available right now.'}, status=400)
+        elif not person_ids and data.get('count') == 'all':
+            # ALL covers every result accessible through the provider's pagination.
+            count = prospeo.MAX_PAGES * prospeo.PER_PAGE
+        else:
+            maximum = prospeo.MAX_PAGES * prospeo.PER_PAGE if getattr(request, 'assistant_worker', False) else _PROSPEO_IMPORT_MAX
+            count = len(person_ids) or max(1, min(int(data.get('count') or 0), maximum))
+    except (TypeError, ValueError):
+        return JsonResponse({'error': 'Invalid count'}, status=400)
+    except prospeo.ProspeoError as exc:
+        return JsonResponse({'error': str(exc), 'code': exc.code}, status=400)
+
+    remaining = snapshot(cfg.prospeo_api_key)['remaining']
+    if remaining == 0:
+        return JsonResponse({'error': 'The daily Prospeo allowance is exhausted. Try again after it resets.'}, status=400)
+    if remaining is not None:
+        count = min(count, remaining)
+        person_ids = person_ids[:count]
+
+    campaign = contact_list = None
+    if data.get('campaign_id'):
+        campaign = Campaign.objects.filter(
+            pk=data['campaign_id'], workspace=workspace, status='active'
+        ).first()
+    if data.get('list_id'):
+        contact_list = ContactList.objects.filter(pk=data['list_id'], workspace=workspace).first()
+
+    from django.db import transaction
+    with transaction.atomic():
+        # Serialize job creation so two requests cannot both pass the check.
+        Workspace.objects.select_for_update().get(pk=workspace.pk)
+        active = TaskJob.objects.filter(
+            workspace=workspace, task_type='prospeo_import', status__in=['pending', 'running'],
+        ).first()
+        if active:
+            return JsonResponse({'error': 'An import is already running', 'job_id': active.pk}, status=409)
+        job = TaskJob.objects.create(workspace=workspace, task_type='prospeo_import',
+                                     prospeo_search=search, requested_limit=count)
+    import threading
+    from crm.tasks import run_prospeo_import
+    if getattr(request, 'assistant_worker', False):
+        run_prospeo_import(job.pk, form, count, person_ids or None,
+                          campaign.pk if campaign else None, contact_list.pk if contact_list else None)
+        job.refresh_from_db()
+        return JsonResponse({'ok': job.status == 'completed', 'job_id': job.pk, **job.as_dict()})
+    threading.Thread(
+        target=run_prospeo_import,
+        args=(job.pk, form, count, person_ids or None,
+              campaign.pk if campaign else None, contact_list.pk if contact_list else None),
+        daemon=True,
+    ).start()
+    return JsonResponse({'ok': True, 'job_id': job.pk, 'count': count})
+
+
+@_api_workspace_required
+def prospeo_availability(request, workspace, membership):
+    from .services import prospeo
+    token = HeatSettings.get_for_workspace(workspace).prospeo_api_key
+    if not token:
+        return JsonResponse({'error': 'Prospeo API key not configured'}, status=400)
+    try:
+        return JsonResponse(prospeo.availability(token))
+    except prospeo.ProspeoError as exc:
+        return JsonResponse({'error': str(exc), 'code': exc.code}, status=400)
+
+
+@workspace_required
+def contact_import(request, workspace, membership):
+    """Render the manual spreadsheet import as its own workflow."""
+    import json as _json
+
+    from . import warming as _warming
+    from .models import ManualImport
+    from .services import tabular as _tabular
+    from .services import zerobounce as _zb
+
+    campaigns = Campaign.objects.filter(
+        workspace=workspace, status='active',
+    ).values('id', 'name').order_by('name')
+    contact_lists = ContactList.objects.filter(workspace=workspace).values(
+        'id', 'name',
+    ).order_by('name')
+    last_manual = (
+        ManualImport.objects
+        .filter(workspace=workspace)
+        .exclude(status='mapping')
+        .select_related('campaign')
+        .first()
+    )
+
+    zb_credits = _zb.credit_balance()
+    zb_warning = None
+    if zb_credits == 0:
+        zb_warning = ('Email validation has no credits left. Imports are stopped until you top up '
+                      'at zerobounce.net.')
+    elif zb_credits is not None and zb_credits < _zb.LOW_CREDIT_THRESHOLD:
+        zb_warning = (f'Email validation has {zb_credits} credits left. A large import may run out '
+                      f'partway through and stop.')
+
+    return render(request, 'crm/contact_import.html', {
+        'campaigns':        campaigns,
+        'contact_lists':    contact_lists,
+        'manual_fields':    _tabular.FIELDS,
+        'last_manual_json': _json.dumps(last_manual.as_dict() if last_manual else None),
+        'daily_cap':        _warming.daily_cap(workspace),
+        'zb_warning':       zb_warning,
+    })
+
+
+# ── Manual spreadsheet load ───────────────────────────────────────────────────
+
+@_api_workspace_required
+@require_POST
+def api_manual_import_upload(request, workspace, membership):
+    """
+    Read an uploaded spreadsheet and hand back a preview to map.
+
+    Nothing is imported here. The file is parsed, parked, and described, because
+    a column called "Contact" could be a name, a company or an owner and only
+    the person who exported it knows which.
+    """
+    from .models import ManualImport
+    from .services import tabular
+
+    upload = request.FILES.get('file')
+    if not upload:
+        return JsonResponse({'error': 'No file provided.'}, status=400)
+
+    try:
+        rows = tabular.read(upload)
+    except tabular.UnreadableFile as exc:
+        return JsonResponse({'error': str(exc)}, status=400)
+
+    columns, sample, total = tabular.describe(rows, has_header=True)
+    if not total:
+        return JsonResponse({'error':
+            'That file has a header row and nothing under it.'}, status=400)
+
+    upload.seek(0)
+    record = ManualImport.objects.create(
+        workspace  = workspace,
+        user       = request.user if request.user.is_authenticated else None,
+        filename   = (upload.name or 'upload')[:255],
+        upload     = upload,
+        columns    = columns,
+        has_header = True,
+        rows_total = total,
+    )
+
+    return JsonResponse({
+        'id':         record.pk,
+        'filename':   record.filename,
+        'columns':    columns,
+        'sample':     sample,
+        'rows_total': total,
+        'mapping':    tabular.guess_mapping(columns),
+    })
+
+
+@_api_workspace_required
+@require_POST
+def api_manual_import_preview(request, pk, workspace, membership):
+    """
+    Re-describe a parked file when the header row is turned on or off.
+
+    A file with no headers loses its first lead if row one is read as titles, so
+    this is a correction that has to be available after the upload.
+    """
+    from .models import ManualImport
+    from .services import tabular
+
+    record = get_object_or_404(ManualImport, pk=pk, workspace=workspace)
+    try:
+        payload = json.loads(request.body or '{}')
+    except json.JSONDecodeError:
+        return JsonResponse({'error': 'Invalid JSON'}, status=400)
+
+    has_header = bool(payload.get('has_header', True))
+    try:
+        with record.upload.open('rb') as fh:
+            rows = tabular.read(fh)
+    except tabular.UnreadableFile as exc:
+        return JsonResponse({'error': str(exc)}, status=400)
+
+    columns, sample, total = tabular.describe(rows, has_header=has_header)
+    requested_mapping = {
+        str(k): v for k, v in (payload.get('mapping') or {}).items()
+        if v in tabular.FIELD_KEYS and str(k).isdigit() and int(k) < len(columns)
+    }
+    guessed_mapping = tabular.guess_mapping(columns) if has_header else {}
+    mapping = {**guessed_mapping, **requested_mapping}
+
+    record.columns    = columns
+    record.has_header = has_header
+    record.rows_total = total
+    record.save(update_fields=['columns', 'has_header', 'rows_total'])
+
+    return JsonResponse({
+        'id':         record.pk,
+        'columns':    columns,
+        'sample':     sample,
+        'rows_total': total,
+        'mapping':    mapping,
+    })
+
+
+@_api_workspace_required
+@require_POST
+def api_manual_import_start(request, pk, workspace, membership):
+    """Save the mapping and set the import running in the background."""
+    import threading
+
+    from .models import ManualImport
+    from .services import tabular
+    from .tasks import run_manual_import
+
+    record = get_object_or_404(ManualImport, pk=pk, workspace=workspace)
+    if record.status == 'importing':
+        return JsonResponse({'error': 'That import is already running.'}, status=400)
+
+    try:
+        payload = json.loads(request.body or '{}')
+    except json.JSONDecodeError:
+        return JsonResponse({'error': 'Invalid JSON'}, status=400)
+    if not isinstance(payload, dict):
+        return JsonResponse({'error': 'JSON body must be an object.'}, status=400)
+
+    mapping = {
+        str(k): v for k, v in (payload.get('mapping') or {}).items()
+        if v in tabular.FIELD_KEYS
+    }
+    # Without a name there is no contact to make, and a file mapped to nothing
+    # but emails would import as a column of blanks.
+    if not any(f in ('name', 'first_name', 'last_name') for f in mapping.values()):
+        return JsonResponse({'error':
+            'Point at least one column at Name (or First/Last name).'}, status=400)
+    if 'email' not in mapping.values():
+        return JsonResponse({'error': 'Point one column at Email.'}, status=400)
+
+    import_name = (payload.get('import_name') or '').strip()
+    if not import_name:
+        return JsonResponse({'error': 'Import name is required.'}, status=400)
+
+    queue_mode = payload.get('queue_mode')
+    if queue_mode not in ('join', 'skip'):
+        return JsonResponse({'error': 'Choose whether these join or skip the queue.'},
+                            status=400)
+
+    campaign = None
+    if payload.get('campaign_id'):
+        campaign = Campaign.objects.filter(
+            pk=payload['campaign_id'], workspace=workspace,
+        ).first()
+        if campaign is None:
+            return JsonResponse({'error': 'That campaign does not exist.'}, status=400)
+
+    contact_list = None
+    if payload.get('list_id') not in (None, ''):
+        list_id = payload['list_id']
+        if isinstance(list_id, bool) or not isinstance(list_id, (int, str)):
+            return JsonResponse({'error': 'That list does not exist.'}, status=400)
+        contact_list = ContactList.objects.filter(
+            pk=list_id, workspace=workspace,
+        ).first()
+        if contact_list is None:
+            return JsonResponse({'error': 'That list does not exist.'}, status=400)
+
+    record.mapping     = mapping
+    record.import_name = import_name[:200]
+    record.queue_mode  = queue_mode
+    record.campaign    = campaign
+    record.contact_list = contact_list
+    record.status      = 'importing'
+    record.error      = ''
+    record.rows_seen  = record.imported = 0
+    record.skipped_dupe = record.skipped_email = record.skipped_no_name = 0
+    record.save(update_fields=[
+        'mapping', 'import_name', 'queue_mode', 'campaign', 'contact_list',
+        'status', 'error',
+        'rows_seen', 'imported', 'skipped_dupe', 'skipped_email',
+        'skipped_no_name',
+    ])
+
+    threading.Thread(target=run_manual_import, args=(record.pk,), daemon=True).start()
+    return JsonResponse(record.as_dict())
+
+
+@_api_workspace_required
+def api_manual_import_status(request, pk, workspace, membership):
+    from datetime import timedelta
+
+    from django.utils import timezone as _tz
+
+    from .models import ManualImport
+
+    record = get_object_or_404(ManualImport, pk=pk, workspace=workspace)
+
+    # The import runs in a thread inside the web process, so a deploy takes it
+    # with it and leaves the row mid-flight. A spinner that never resolves is
+    # worse than a plain failure.
+    if record.status == 'importing' and record.created_at < _tz.now() - timedelta(minutes=30):
+        record.status = 'failed'
+        record.error  = ('The import stopped before it finished — the server most '
+                         'likely restarted. Upload the file again.')
+        record.completed_at = _tz.now()
+        record.save(update_fields=['status', 'error', 'completed_at'])
+
+    return JsonResponse(record.as_dict())
 
 
 @csrf_exempt
@@ -2606,7 +4275,7 @@ def apify_webhook(request):
         return JsonResponse({'ok': False}, status=405)
 
     secret = getattr(django_settings, 'APIFY_WEBHOOK_SECRET', '')
-    if secret and request.GET.get('secret', '') != secret:
+    if not secret or request.GET.get('secret', '') != secret:
         return JsonResponse({'error': 'Unauthorized'}, status=401)
 
     try:
@@ -2625,26 +4294,33 @@ def apify_webhook(request):
     try:
         run = ApifyRun.objects.get(apify_run_id=run_id)
     except ApifyRun.DoesNotExist:
-        return JsonResponse({'ok': True})
+        return JsonResponse({'ok': True})  # unknown run — ignore
 
     if event_type == 'ACTOR.RUN.SUCCEEDED':
         run.apify_dataset_id = dataset_id
         run.status = 'RUNNING'
         run.save(update_fields=['apify_dataset_id', 'status'])
+        # get_or_create prevents a duplicate TaskJob if Apify retries the webhook
         job, created = TaskJob.objects.get_or_create(
             apify_run=run,
             defaults={'workspace': run.workspace, 'task_type': 'apify_import'},
         )
         if not created:
+            # Already queued by a previous delivery — ignore the retry
             return JsonResponse({'ok': True})
         import threading
         from crm.tasks import run_apify_import
         threading.Thread(target=run_apify_import, args=(run.pk, job.pk), daemon=True).start()
     elif event_type in ('ACTOR.RUN.FAILED', 'ACTOR.RUN.ABORTED'):
-        run.status        = 'FAILED' if event_type == 'ACTOR.RUN.FAILED' else 'ABORTED'
-        run.error_message = resource.get('statusMessage', '')
-        run.completed_at  = _tz.now()
-        run.save(update_fields=['status', 'error_message', 'completed_at'])
+        # Record the dataset even though the run didn't succeed. An aborted
+        # scrape has still been billed for whatever it collected, and without
+        # this id those leads are unreachable — no re-import, no recovery.
+        run.apify_dataset_id = dataset_id or run.apify_dataset_id
+        run.status           = 'FAILED' if event_type == 'ACTOR.RUN.FAILED' else 'ABORTED'
+        run.error_message    = resource.get('statusMessage', '')
+        run.completed_at     = _tz.now()
+        run.save(update_fields=['apify_dataset_id', 'status',
+                                'error_message', 'completed_at'])
 
     return JsonResponse({'ok': True})
 
@@ -2676,12 +4352,99 @@ def apify_trigger_run(request, search_id, workspace, membership):
         search = ApifySearch.objects.get(pk=search_id, user=request.user, workspace=workspace)
     except ApifySearch.DoesNotExist:
         return JsonResponse({'error': 'Not found'}, status=404)
+
+    campaign = None
+    contact_list = search.contact_list
+    try:
+        body = json.loads(request.body or '{}')
+        if not isinstance(body, dict):
+            return JsonResponse({'error': 'JSON body must be an object.'}, status=400)
+        campaign_id = body.get('campaign_id')
+        if campaign_id:
+            campaign = Campaign.objects.get(pk=campaign_id, workspace=workspace, status='active')
+        if 'list_id' in body:
+            contact_list = None
+            list_id = body['list_id']
+            if list_id not in (None, ''):
+                if isinstance(list_id, bool) or not isinstance(list_id, (int, str)):
+                    return JsonResponse({'error': 'That list does not exist.'}, status=400)
+                contact_list = ContactList.objects.get(
+                    pk=list_id, workspace=workspace,
+                )
+    except ContactList.DoesNotExist:
+        return JsonResponse({'error': 'That list does not exist.'}, status=400)
+    except json.JSONDecodeError:
+        return JsonResponse({'error': 'Invalid JSON'}, status=400)
+    except Campaign.DoesNotExist:
+        return JsonResponse({'error': 'That campaign does not exist.'}, status=400)
+    except (ValueError, TypeError):
+        return JsonResponse({'error': 'Invalid import settings.'}, status=400)
+
+    if contact_list != search.contact_list:
+        search.contact_list = contact_list
+        search.save(update_fields=['contact_list'])
+
     try:
         from .services.apify import trigger_apify_run
-        run = trigger_apify_run(search, request.user, 'manual', workspace)
+        run = trigger_apify_run(
+            search, request.user, 'manual', workspace,
+            campaign=campaign, contact_list=contact_list,
+        )
         return JsonResponse({'ok': True, 'run_id': run.apify_run_id, 'run_pk': run.pk})
     except Exception as exc:
         return JsonResponse({'error': str(exc)}, status=500)
+
+
+@_api_workspace_required
+@require_POST
+def apify_reimport_run(request, run_pk, workspace, membership):
+    """
+    Import a run's dataset again.
+
+    Apify bills on scrape, so a dataset that failed to import is money already
+    spent. This makes that recoverable once whatever blocked the import — an
+    empty ZeroBounce balance, usually — has been fixed. Re-importing is safe:
+    contacts are de-duplicated on email.
+    """
+    from .models import ApifyRun, TaskJob
+
+    run = get_object_or_404(ApifyRun, pk=run_pk, workspace=workspace)
+    if not run.apify_dataset_id:
+        return JsonResponse(
+            {'error': 'That run never produced a dataset, so there is nothing to import.'},
+            status=400,
+        )
+
+    job, _ = TaskJob.objects.get_or_create(
+        apify_run=run,
+        defaults={'workspace': workspace, 'task_type': 'apify_import'},
+    )
+    if job.status == 'running':
+        return JsonResponse({'error': 'That import is already running.'}, status=400)
+
+    job.status         = 'pending'
+    job.phase          = ''
+    job.error_message  = ''
+    job.leads_total    = 0
+    job.leads_filtered = 0
+    job.leads_imported = 0
+    job.completed_at   = None
+    job.save()
+
+    run.status        = 'RUNNING'
+    run.error_message = ''
+    run.completed_at  = None
+    run.save(update_fields=['status', 'error_message', 'completed_at'])
+
+    import threading
+    from crm.tasks import run_apify_import
+    if getattr(request, 'assistant_worker', False):
+        run_apify_import(run.pk, job.pk)
+        job.refresh_from_db()
+        return JsonResponse({'ok': job.status == 'succeeded', 'job_id': job.pk, 'status': job.status, 'imported': job.leads_imported, 'error': job.error_message})
+    threading.Thread(target=run_apify_import, args=(run.pk, job.pk), daemon=True).start()
+
+    return JsonResponse({'ok': True, 'job_id': job.pk, 'search_id': run.search_id})
 
 
 @_api_workspace_required
@@ -2884,8 +4647,8 @@ def _serialize_drip(drip):
 @require_POST
 def backup_outreach(request, workspace, membership):
     """
-    Kick off a background task to send outreach to any contacts from the
-    last Advanced Search import that were missed (imported but never emailed).
+    Kick off a background Celery task to send outreach to any contacts from the
+    last Apify import that were missed (imported but never emailed).
     Only one active backup-outreach job is allowed per workspace at a time.
     """
     from .models import TaskJob
@@ -2916,10 +4679,33 @@ def backup_outreach(request, workspace, membership):
 def task_status(request, job_pk, workspace, membership):
     """Return current progress of a TaskJob as JSON (polled by the frontend)."""
     from .models import TaskJob
+    from datetime import timedelta
+    from django.utils import timezone as _tz
     try:
         job = TaskJob.objects.get(pk=job_pk, workspace=workspace)
     except TaskJob.DoesNotExist:
         return JsonResponse({'error': 'Not found'}, status=404)
+
+    # Self-heal stale jobs whose worker thread died silently. A pending job
+    # should transition to 'running' within seconds; anything older than 2
+    # minutes is dead. Running jobs get a longer grace period (1 hour) since
+    # large imports can take a while.
+    now = _tz.now()
+    if job.status == 'pending' and (now - job.created_at) > timedelta(minutes=2):
+        TaskJob.objects.filter(pk=job.pk, status='pending').update(
+            status='failed',
+            error_message='Worker thread did not start (auto-failed after timeout).',
+            completed_at=now,
+        )
+        job.refresh_from_db()
+    elif job.status == 'running' and (now - job.created_at) > timedelta(hours=1):
+        TaskJob.objects.filter(pk=job.pk, status='running').update(
+            status='failed',
+            error_message='Worker thread stalled (auto-failed after 1 hour).',
+            completed_at=now,
+        )
+        job.refresh_from_db()
+
     return JsonResponse(job.as_dict())
 
 
@@ -3008,490 +4794,1572 @@ def training_data_set_model_id(request, workspace, membership):
     return JsonResponse({'ok': True})
 
 
-# ── Contact Detail Page ───────────────────────────────────────────────────────
+# ── Contact Detail ────────────────────────────────────────────────────────────
 
 @workspace_required
-def contact_detail(request, pk, workspace, membership):
-    contact = get_object_or_404(Contact, pk=pk, workspace=workspace)
-    cfg = HeatSettings.get_for_workspace(workspace)
+def contact_detail(request, workspace, membership, pk):
+    contact       = get_object_or_404(Contact, pk=pk, workspace=workspace)
+    cfg           = HeatSettings.get_for_workspace(workspace)
+    email_threads = list(EmailThread.objects.filter(contact=contact).order_by('sent_at'))
+    ai_drafts     = list(AICallLog.objects.filter(contact=contact, status='pending').order_by('-created_at'))
+    log_entries   = list(ContactLogEntry.objects.filter(contact=contact).select_related('created_by'))
+    referer       = request.META.get('HTTP_REFERER', '/')
+
+    timeline = []
+    sends = list(VariantSend.objects.filter(contact=contact).select_related('variant'))
+    unmatched = list(sends)
+    for t in email_threads:
+        matched = None
+        if t.direction == 'outbound':
+            matched = next((vs for vs in unmatched
+                if vs.subject_line_used == t.subject and abs((vs.sent_at-t.sent_at).total_seconds()) < 60), None)
+        if matched:
+            unmatched.remove(matched)
+        timeline.append({'kind': 'email', 'date': t.sent_at, 'obj': t, 'send': matched})
+    for e in log_entries:
+        timeline.append({'kind': 'log', 'date': e.occurred_at, 'obj': e})
+    for vs in unmatched:
+        timeline.append({'kind': 'variant_send', 'date': vs.sent_at, 'obj': vs})
+    timeline.sort(key=lambda x: x['date'], reverse=True)
+
+    # Heat score + breakdown
     heat_score = calculate_score(contact, cfg)
-    touchpoints = contact.touchpoints.all().order_by('-date', '-created_at')
-    email_threads = contact.email_thread.order_by('-sent_at')[:50]
-    parts = contact.name.split()
-    initials = (parts[0][0] + parts[-1][0]).upper() if len(parts) > 1 else contact.name[:2].upper()
+    tps        = list(contact.touchpoints.all())
+    tp_types   = {tp.touchpoint_type for tp in tps}
+    ideal      = cfg.get_ideal_industries()
+    score_components = [
+        {'label': 'Industry fit',   'pts': cfg.pts_ideal_industry, 'color': '#00ffcc',
+         'earned': bool(ideal and contact.industry and contact.industry in ideal)},
+        {'label': 'Email interaction', 'pts': cfg.pts_email_opened,   'color': '#00d4ff',
+         'earned': 'email' in tp_types},
+        {'label': 'Responded',      'pts': cfg.pts_responded,      'color': '#a855f7',
+         'earned': 'linkedin' in tp_types},
+        {'label': 'Meeting booked', 'pts': cfg.pts_meeting_booked, 'color': '#00ffcc',
+         'earned': 'meeting' in tp_types},
+        {'label': 'Referral',       'pts': cfg.pts_referral,       'color': '#ff6b35',
+         'earned': contact.source == 'referral'},
+    ]
+
+    pipeline_keys = ['cold_lead', 'warm_lead', 'discovery_call', 'proposal', 'negotiation', 'closed_won']
+    # Queued contacts have not entered the sales pipeline yet; show its starting step.
+    pipeline_stage = 'cold_lead' if contact.stage in ('hopper', '') else contact.stage
+    stage_tracker = [{'key': key, 'label': label, 'active': pipeline_stage == key}
+                     for key, label, _ in STAGE_META if key in pipeline_keys]
+
+    # Avatar initials
+    parts    = contact.name.strip().split()
+    initials = ''.join(p[0].upper() for p in parts[:2]) if parts else '?'
+
+    # Email counts
+    outbound_count = sum(1 for t in email_threads if t.direction == 'outbound')
+    inbound_count  = sum(1 for t in email_threads if t.direction == 'inbound')
+
+    # Drip emails
+    drip_emails = list(contact.drip_emails.order_by('sequence_number')[:5])
+    drip_sent   = contact.drip_emails.filter(status='sent').count()
+    drip_total  = contact.drip_emails.count()
+
+    campaign_history = list(
+        Campaign.objects
+        .filter(workspace=workspace, variants__sends__contact=contact)
+        .annotate(
+            sends_count=Count('variants__sends', filter=Q(variants__sends__contact=contact)),
+            last_sent_at=Max('variants__sends__sent_at', filter=Q(variants__sends__contact=contact)),
+        )
+        .distinct()
+        .order_by('-last_sent_at', 'name')
+    )
+    history_ids = {campaign.pk for campaign in campaign_history}
+    if contact.assigned_campaign_id and contact.assigned_campaign_id not in history_ids:
+        contact.assigned_campaign.enrollment_state = 'Queued'
+        campaign_history.insert(0, contact.assigned_campaign)
+        history_ids.add(contact.assigned_campaign_id)
+    available_campaigns = _enrollment_campaigns(workspace).filter(sendable=True).exclude(pk__in=history_ids)
 
     return render(request, 'crm/contact_detail.html', {
-        'contact':         contact,
-        'heat_score':      heat_score,
-        'touchpoints':     touchpoints,
-        'email_threads':   email_threads,
-        'outcome_choices': CALL_OUTCOME_CHOICES,
-        'initials':        initials,
+        'contact':           contact,
+        'timeline':          timeline,
+        'ai_drafts':         ai_drafts,
+        'cfg':               cfg,
+        'is_admin':          _is_admin(request, membership),
+        'referer':           referer,
+        'heat_score':        heat_score,
+        'score_percent': min(100, max(0, heat_score)),
+        'tasks': contact.tasks.all(),
+        'score_components':  score_components,
+        'stage_tracker':     stage_tracker,
+        'initials':          initials,
+        'outbound_count':    outbound_count,
+        'inbound_count':     inbound_count,
+        'drip_emails':       drip_emails,
+        'drip_sent':         drip_sent,
+        'drip_total':        drip_total,
+        'contact_lists':     ContactList.objects.filter(workspace=workspace),
+        'contact_list_ids':  set(contact.contact_lists.values_list('pk', flat=True)),
+        'campaign_history':  campaign_history,
+        'available_campaigns': available_campaigns,
     })
 
 
 @_api_workspace_required
 @require_POST
-def contact_toggle_called(request, pk, workspace, membership):
+def contact_enroll_campaign(request, pk, workspace, membership):
     contact = get_object_or_404(Contact, pk=pk, workspace=workspace)
-    contact.called = not contact.called
-    contact.save(update_fields=['called'])
-    return JsonResponse({'ok': True, 'called': contact.called})
-
-
-@_api_workspace_required
-@require_POST
-def contact_set_outcome(request, pk, workspace, membership):
-    contact = get_object_or_404(Contact, pk=pk, workspace=workspace)
-    data = json.loads(request.body)
-    outcome = data.get('outcome', '')
-    valid = {k for k, _ in CALL_OUTCOME_CHOICES}
-    if outcome and outcome not in valid:
-        return JsonResponse({'error': 'Invalid outcome'}, status=400)
-    contact.call_outcome = outcome
-    update_fields = ['call_outcome']
-
-    called_updated = False
-    if outcome and not contact.called:
-        contact.called = True
-        called_updated = True
-        update_fields.append('called')
-
-    stage_changed = False
-    next_stage = _advance_stage(contact.stage, 'call', outcome) if outcome else None
-    if next_stage:
-        contact.stage = next_stage
-        stage_changed = True
-        update_fields.append('stage')
-
-    contact.save(update_fields=update_fields)
-    return JsonResponse({
-        'ok':             True,
-        'call_outcome':   contact.call_outcome,
-        'called_updated': called_updated,
-        'stage_changed':  stage_changed,
-        'new_stage':      contact.stage,
-        'new_stage_label': _STAGE_LABEL.get(contact.stage, '') if stage_changed else '',
-    })
-
-
-@_api_workspace_required
-@require_POST
-def contact_toggle_email_outreach(request, pk, workspace, membership):
-    contact = get_object_or_404(Contact, pk=pk, workspace=workspace)
-    contact.email_outreach_enabled = not contact.email_outreach_enabled
-    contact.save(update_fields=['email_outreach_enabled'])
-    return JsonResponse({'ok': True, 'email_outreach_enabled': contact.email_outreach_enabled})
-
-
-@_api_workspace_required
-@require_POST
-def contact_save_financials(request, pk, workspace, membership):
-    contact = get_object_or_404(Contact, pk=pk, workspace=workspace)
-    data = json.loads(request.body)
-    fields = ['revenue', 'ebitda', 'company_size', 'ownership_structure', 'reason_for_sale', 'causality_notes']
-    for f in fields:
-        if f in data:
-            setattr(contact, f, data[f])
-    contact.save(update_fields=fields)
-    return JsonResponse({'ok': True})
-
-
-@_api_workspace_required
-@require_POST
-def contact_save_call_notes(request, pk, workspace, membership):
-    contact = get_object_or_404(Contact, pk=pk, workspace=workspace)
-    data = json.loads(request.body)
-    contact.call_notes = data.get('call_notes', '').strip()
-    contact.save(update_fields=['call_notes'])
-    return JsonResponse({'ok': True})
-
-
-# ── Cold Lead List (search / filter / sort) ────────────────────────────────────
-
-_HEAT_ORDER = Case(
-    When(heat='active',  then=Value(5)),
-    When(heat='warm',    then=Value(4)),
-    When(heat='medium',  then=Value(3)),
-    When(heat='cold',    then=Value(2)),
-    When(heat='dormant', then=Value(1)),
-    default=Value(0),
-    output_field=IntegerField(),
-)
-
-_SORT_FIELD_MAP = {
-    'name':         'name',
-    'company':      'company',
-    'location':     'location',
-    'industry':     'industry',
-    'called':       'called',
-    'call_outcome': 'call_outcome',
-    'created_at':   'created_at',
-    'updated_at':   'updated_at',
-    'heat':         'heat_order',
-}
-
-_FILTER_DB_FIELD = {
-    'name':         'name',
-    'email':        'email',
-    'company':      'company',
-    'role':         'role',
-    'location':     'location',
-    'industry':     'industry',
-    'heat':         'heat',
-    'called':       'called',
-    'call_outcome': 'call_outcome',
-    'phone':        'phone',
-    'created_at':   'created_at',
-    'updated_at':   'updated_at',
-}
-
-_QUICK_CHIPS = [
-    ('ready_to_call',   '📞 Ready to Call'),
-    ('hot_leads',       '🔥 Hot Leads'),
-    ('responded',       '💬 Responded'),
-    ('added_this_week', '📅 Added This Week'),
-    ('not_contacted',   '📬 Not Yet Contacted'),
-]
-
-
-def _build_filter_q(field, op, val):
-    """Return a Q object for one filter row, or None if invalid/unsupported."""
-    from django.utils import timezone as tz
-    db = _FILTER_DB_FIELD.get(field)
-    if not db:
-        return None
     try:
-        if op == 'contains':
-            return Q(**{f'{db}__icontains': val})
-        if op == 'not_contains':
-            return ~Q(**{f'{db}__icontains': val})
-        if op == 'equals':
-            return Q(**{f'{db}__iexact': val})
-        if op == 'not_equals':
-            return ~Q(**{f'{db}__iexact': val})
-        if op == 'starts_with':
-            return Q(**{f'{db}__istartswith': val})
-        if op == 'ends_with':
-            return Q(**{f'{db}__iendswith': val})
-        if op == 'is_empty':
-            return Q(**{f'{db}': ''}) | Q(**{f'{db}__isnull': True})
-        if op == 'is_not_empty':
-            return ~(Q(**{f'{db}': ''}) | Q(**{f'{db}__isnull': True}))
-        if op == 'is':
-            return Q(**{f'{db}': val})
-        if op == 'is_not':
-            return ~Q(**{f'{db}': val})
-        if op == 'is_any_of':
-            vals = [v.strip() for v in val.split(',') if v.strip()]
-            return Q(**{f'{db}__in': vals}) if vals else None
-        if op == 'is_none_of':
-            vals = [v.strip() for v in val.split(',') if v.strip()]
-            return ~Q(**{f'{db}__in': vals}) if vals else None
-        if op == 'is_true':
-            return Q(**{f'{db}': True})
-        if op == 'is_false':
-            return Q(**{f'{db}': False})
-        # Date operators — use db field name so both created_at and updated_at work
-        if op == 'is_date':
-            return Q(**{f'{db}__date': val})
-        if op == 'is_not_date':
-            return ~Q(**{f'{db}__date': val})
-        if op == 'is_before':
-            return Q(**{f'{db}__date__lt': val})
-        if op == 'is_after':
-            return Q(**{f'{db}__date__gt': val})
-        if op == 'is_on_or_before':
-            return Q(**{f'{db}__date__lte': val})
-        if op == 'is_on_or_after':
-            return Q(**{f'{db}__date__gte': val})
-        if op == 'is_between':
-            parts = [v.strip() for v in val.split(',')]
-            if len(parts) == 2 and parts[0] and parts[1]:
-                return Q(**{f'{db}__date__gte': parts[0]}) & Q(**{f'{db}__date__lte': parts[1]})
-        if op == 'in_last_x_days':
-            days = int(val) if str(val).isdigit() else 7
-            return Q(**{f'{db}__gte': tz.now() - datetime.timedelta(days=days)})
-        if op == 'in_next_x_days':
-            days = int(val) if str(val).isdigit() else 7
-            now = tz.now()
-            return Q(**{f'{db}__gte': now}) & Q(**{f'{db}__lte': now + datetime.timedelta(days=days)})
-        if op == 'is_this_week':
-            today = tz.now().date()
-            week_start = today - datetime.timedelta(days=today.weekday())
-            week_end   = week_start + datetime.timedelta(days=6)
-            return Q(**{f'{db}__date__gte': week_start}) & Q(**{f'{db}__date__lte': week_end})
-        if op == 'is_this_month':
-            today = tz.now().date()
-            return Q(**{f'{db}__year': today.year}) & Q(**{f'{db}__month': today.month})
-        if op == 'has_no_value':
-            return Q(**{f'{db}__isnull': True})
-    except Exception:
-        pass
-    return None
+        data = json.loads(request.body or '{}')
+    except json.JSONDecodeError:
+        return JsonResponse({'error': 'Invalid JSON'}, status=400)
+    if not isinstance(data, dict):
+        return JsonResponse({'error': 'JSON body must be an object.'}, status=400)
+    position = data.get('position')
+    if position not in ('front', 'back'):
+        return JsonResponse({'error': 'Choose the front or back of the queue.'}, status=400)
+
+    campaign_id = data.get('campaign_id')
+    if isinstance(campaign_id, bool) or not isinstance(campaign_id, (int, str)):
+        return JsonResponse({'error': 'A valid campaign is required.'}, status=400)
+    campaign = get_object_or_404(
+        Campaign,
+        pk=campaign_id,
+        workspace=workspace,
+        status='active',
+    )
+    if not campaign.variants.filter(status='active').exists():
+        return JsonResponse({'error': 'That campaign has no active emails.'}, status=400)
+    if contact.assigned_campaign_id == campaign.pk or VariantSend.objects.filter(
+        contact=contact, variant__campaign=campaign,
+    ).exists():
+        return JsonResponse({'error': 'This contact is already enrolled in that campaign.'}, status=400)
+
+    from django.utils import timezone as _tz
+    from .unsubscribe import suppressed_reason
+
+    blocked = suppressed_reason(contact)
+    if blocked:
+        labels = {
+            'unsubscribed': 'This contact has unsubscribed.',
+            'email_bounced': 'This contact has a permanent email bounce.',
+            'spam_complaint': 'This contact filed a spam complaint.',
+        }
+        return JsonResponse({'error': labels.get(blocked, 'This contact cannot receive email.')}, status=400)
+
+    contact.assigned_campaign = campaign
+    contact.campaign = None
+    contact.variant = None
+    contact.stage = 'hopper'
+    contact.sequence_started = True
+    contact.sequence_started_at = _tz.now()
+    contact.queue_priority = 1 if position == 'front' else -1
+    contact.sequence_step = 0
+    contact.sequence_track = ''
+    contact.sequence_next_at = None
+    contact.skip_default_campaign = False
+    contact.save(update_fields=[
+        'assigned_campaign', 'campaign', 'variant', 'stage', 'sequence_started',
+        'sequence_started_at', 'queue_priority', 'sequence_step', 'sequence_track',
+        'sequence_next_at', 'skip_default_campaign',
+    ])
+    return JsonResponse({
+        'ok': True,
+        'campaign': {'id': campaign.pk, 'name': campaign.name},
+        'position': position,
+    })
+
+
+@_api_workspace_required
+@require_POST
+def contact_save_notes(request, pk, workspace, membership):
+    contact = get_object_or_404(Contact, pk=pk, workspace=workspace)
+    data    = json.loads(request.body)
+    contact.notes = data.get('notes', '')
+    contact.save(update_fields=['notes'])
+    return JsonResponse({'ok': True})
+
+
+@_api_workspace_required
+@require_POST
+def contact_add_log(request, pk, workspace, membership):
+    from django.utils.dateparse import parse_datetime
+    contact = get_object_or_404(Contact, pk=pk, workspace=workspace)
+    data    = json.loads(request.body)
+
+    entry_type  = data.get('entry_type', 'other')
+    occurred_at = parse_datetime(data.get('occurred_at', ''))
+    summary     = (data.get('summary') or '').strip()
+
+    if not occurred_at or not summary:
+        return JsonResponse({'error': 'occurred_at and summary are required'}, status=400)
+
+    if entry_type not in dict(ContactLogEntry.TYPE_CHOICES):
+        return JsonResponse({'error': 'Invalid entry_type'}, status=400)
+
+    entry = ContactLogEntry.objects.create(
+        workspace=workspace,
+        contact=contact,
+        created_by=request.user,
+        entry_type=entry_type,
+        occurred_at=occurred_at,
+        summary=summary,
+    )
+
+    creator_name = request.user.get_full_name() or request.user.email
+    return JsonResponse({
+        'ok': True,
+        'entry': {
+            'id':          entry.pk,
+            'entry_type':  entry.entry_type,
+            'type_label':  entry.get_entry_type_display(),
+            'occurred_at': entry.occurred_at.isoformat(),
+            'summary':     entry.summary,
+            'created_by':  creator_name,
+        },
+    })
+
+
+@_api_workspace_required
+@require_POST
+def contact_delete_log(request, entry_pk, workspace, membership):
+    entry = get_object_or_404(ContactLogEntry, pk=entry_pk, workspace=workspace)
+    entry.delete()
+    return JsonResponse({'ok': True})
+
+
+@_api_workspace_required
+@require_POST
+def contact_toggle_sequence(request, pk, workspace, membership):
+    # sequence_stopped=True means the AI follow-up sequence is OFF for this contact
+    contact = get_object_or_404(Contact, pk=pk, workspace=workspace)
+    contact.sequence_stopped = not contact.sequence_stopped
+    contact.save(update_fields=['sequence_stopped'])
+    return JsonResponse({'ok': True, 'enrolled': not contact.sequence_stopped})
+
+
+@_api_workspace_required
+@require_POST
+def contact_send_draft(request, pk, draft_pk, workspace, membership):
+    contact = get_object_or_404(Contact, pk=pk, workspace=workspace)
+
+    try:
+        call_log = AICallLog.objects.get(pk=draft_pk, contact=contact, status='pending')
+    except AICallLog.DoesNotExist:
+        return JsonResponse({'error': 'Draft not found or already actioned'}, status=404)
+
+    cfg           = HeatSettings.get_for_workspace(workspace)
+    owner_profile = UserProfile.get_for_user(workspace.owner)
+    from_addr     = cfg.from_email or owner_profile.from_email or 'noreply@wvvy.pro'
+
+    _do_send_ai_email(
+        contact, call_log.response,
+        call_log.draft_subject,
+        call_log.draft_inbound_msg_id,
+        call_log.draft_in_reply_to,
+        '',
+        cfg, from_addr, call_log,
+    )
+
+    call_log.refresh_from_db(fields=['flagged'])
+    if not call_log.flagged:
+        call_log.status = 'approved'
+        call_log.save(update_fields=['status', 'edited_response'])
+
+    return JsonResponse({'ok': True})
+
+
+@_api_workspace_required
+@require_POST
+def contact_discard_draft(request, pk, draft_pk, workspace, membership):
+    contact = get_object_or_404(Contact, pk=pk, workspace=workspace)
+
+    try:
+        call_log = AICallLog.objects.get(pk=draft_pk, contact=contact, status='pending')
+    except AICallLog.DoesNotExist:
+        return JsonResponse({'error': 'Draft not found or already actioned'}, status=404)
+
+    call_log.status = 'rejected'
+    call_log.save(update_fields=['status'])
+    return JsonResponse({'ok': True})
+
+
+# ── Open-tracking pixel ───────────────────────────────────────────────────────
+
+def tracking_pixel(request, token):
+    """Records an email open and returns a 1×1 transparent GIF. No auth needed."""
+    from django.utils import timezone as _tz
+    now = _tz.now()
+    # Counted in the database rather than read-modify-write, so two loads at once
+    # (Gmail's proxy and the reader's client often arrive together) both count.
+    sends = VariantSend.objects.filter(open_tracking_token=token)
+    sends.update(open_count=F('open_count') + 1, last_opened_at=now)
+    sends.filter(opened=False).update(opened=True, opened_at=now)
+    from django.http import HttpResponse
+    pixel = (
+        b'\x47\x49\x46\x38\x39\x61\x01\x00\x01\x00\x80\x00\x00\xff\xff\xff'
+        b'\x00\x00\x00\x21\xf9\x04\x00\x00\x00\x00\x00\x2c\x00\x00\x00\x00'
+        b'\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00\x3b'
+    )
+    return HttpResponse(pixel, content_type='image/gif')
+
+
+# ── Campaign page views ───────────────────────────────────────────────────────
+
+@workspace_required
+def campaigns_list(request, workspace, membership):
+    campaigns = Campaign.objects.filter(workspace=workspace).prefetch_related('variants').annotate(sent_count=Count('variants__sends'), reply_count=Count('variants__sends', filter=Q(variants__sends__replied=True)))
+    return render(request, 'crm/campaigns.html', {
+        'campaigns': campaigns,
+        'workspace': workspace,
+    })
 
 
 @workspace_required
-def cold_lead_list(request, workspace, membership):
-    from django.core.paginator import Paginator
-    from django.utils import timezone
-
-    qs = (Contact.objects
-          .filter(workspace=workspace, stage='cold_lead')
-          .annotate(heat_order=_HEAT_ORDER))
-
-    # ── Text search ──────────────────────────────────────────────────────────
-    q = request.GET.get('q', '').strip()
-    if q:
-        qs = qs.filter(Q(name__icontains=q) | Q(email__icontains=q) | Q(company__icontains=q))
-
-    # ── Quick chips ──────────────────────────────────────────────────────────
-    chips = request.GET.getlist('chip')
-    for chip in chips:
-        if chip == 'ready_to_call':
-            qs = qs.filter(phone__gt='', called=False)
-        elif chip == 'hot_leads':
-            qs = qs.filter(heat__in=['warm', 'active'])
-        elif chip == 'responded':
-            qs = qs.filter(call_outcome='interested')
-        elif chip == 'added_this_week':
-            qs = qs.filter(created_at__gte=timezone.now() - datetime.timedelta(days=7))
-        elif chip == 'not_contacted':
-            qs = qs.filter(called=False)
-
-    # ── Filter builder rows ──────────────────────────────────────────────────
-    filter_logic = request.GET.get('filter_logic', 'AND')
-    filter_rows  = []
-    conditions   = []
-    for key in sorted((k for k in request.GET if re.match(r'^ff\d+$', k)),
-                      key=lambda k: int(k[2:])):
-        idx   = int(key[2:])
-        field = request.GET.get(f'ff{idx}', '').strip()
-        op    = request.GET.get(f'fo{idx}', '').strip()
-        val   = request.GET.get(f'fv{idx}', '').strip()
-        filter_rows.append({'field': field, 'op': op, 'val': val, 'idx': idx})
-        if field and op:
-            cond = _build_filter_q(field, op, val)
-            if cond is not None:
-                conditions.append(cond)
-
-    if conditions:
-        combined = conditions[0]
-        for c in conditions[1:]:
-            combined = combined | c if filter_logic == 'OR' else combined & c
-        qs = qs.filter(combined)
-
-    # ── Multi-level sort (s1/d1 … s5/d5); falls back to old sort/sort_dir ───
-    sort_levels = []
-    for i in range(1, 6):
-        sf = request.GET.get(f's{i}', '').strip()
-        sd = request.GET.get(f'd{i}', 'desc').strip()
-        if sf and sf in _SORT_FIELD_MAP:
-            sort_levels.append({'field': sf, 'dir': sd if sd in ('asc', 'desc') else 'desc'})
-    if not sort_levels:
-        # Backward compat with old single-level sort params
-        old_field = request.GET.get('sort', 'heat')
-        old_dir   = request.GET.get('sort_dir', 'desc')
-        sort_levels = [{'field': old_field if old_field in _SORT_FIELD_MAP else 'heat',
-                        'dir':   old_dir   if old_dir   in ('asc', 'desc') else 'desc'}]
-
-    order_args = []
-    for sl in sort_levels:
-        db_field = _SORT_FIELD_MAP.get(sl['field'], 'heat_order')
-        order_args.append(f"-{db_field}" if sl['dir'] == 'desc' else db_field)
-    order_args.append('-created_at')
-    qs = qs.order_by(*order_args)
-
-    primary_sort_field = sort_levels[0]['field']
-    primary_sort_dir   = sort_levels[0]['dir']
-
-    # ── Active saved-filter pill ─────────────────────────────────────────────
-    try:
-        active_pill_id = int(request.GET.get('active_pill_id', ''))
-    except (ValueError, TypeError):
-        active_pill_id = None
-
-    # ── Counts + pagination ──────────────────────────────────────────────────
-    total    = Contact.objects.filter(workspace=workspace, stage='cold_lead').count()
-    paginator = Paginator(qs, 100)
-    page_num  = request.GET.get('page', 1)
-    page_obj  = paginator.get_page(page_num)
-    count     = qs.count()
-
-    saved_filters = list(
-        SavedFilter.objects
-        .filter(workspace=workspace, user=request.user)
-        .values('id', 'name', 'emoji', 'filter_state')
+def campaign_detail_view(request, pk, workspace, membership):
+    campaign = get_object_or_404(Campaign, pk=pk, workspace=workspace)
+    variants = campaign.variants.prefetch_related('sends', 'drift_emails')
+    from .campaigns import get_variant_metrics, significance_badge
+    variant_data = []
+    for v in variants:
+        m = get_variant_metrics(v)
+        variant_data.append({'variant': v, 'metrics': m, 'significance': 'needs_data'})
+    active_vd = [vd for vd in variant_data if vd['variant'].status == 'active']
+    if len(active_vd) >= 2:
+        active_vd.sort(key=lambda x: x['metrics']['reply_rate'], reverse=True)
+        sig = significance_badge(
+            active_vd[0]['metrics'], active_vd[1]['metrics'],
+            campaign.auto_winner_min_sends,
+        )
+        active_vd[0]['significance'] = sig
+        active_vd[1]['significance'] = sig
+    activity_logs = campaign.activity_logs.all()[:50]
+    outreach_vars = [
+        {'key': '{{name}}',         'label': 'Full name'},
+        {'key': '{{first_name}}',   'label': 'First name'},
+        {'key': '{{company}}',      'label': 'Company'},
+        {'key': '{{title}}',        'label': 'Job title'},
+        {'key': '{{industry}}',     'label': 'Industry'},
+        {'key': '{{location}}',     'label': 'Location'},
+        {'key': '{{meeting_link}}', 'label': 'Calendar URL'},
+        {'key': '{{signature}}',    'label': 'Signature'},
+    ]
+    # Who opened, most recent first. Capped so a big campaign's page stays light;
+    # the totals above the list are always the full figures.
+    opened_sends = (
+        VariantSend.objects
+        .filter(workspace=workspace, variant__campaign=campaign, opened=True)
+        .select_related('contact', 'variant')
+        .order_by('-last_opened_at', '-opened_at')
     )
-
-    return render(request, 'crm/cold_lead_list.html', {
-        'contacts':           page_obj,
-        'page_obj':           page_obj,
-        'total':              total,
-        'count':              count,
-        'q':                  q,
-        'chips':              chips,
-        'chips_json':         json.dumps(chips),
-        'filter_rows_json':   json.dumps(filter_rows),
-        'filter_logic':       filter_logic,
-        'sort_levels_json':   json.dumps(sort_levels),
-        'primary_sort_field': primary_sort_field,
-        'primary_sort_dir':   primary_sort_dir,
-        'saved_filters':      json.dumps(saved_filters),
-        'active_pill_id':     active_pill_id,
-        'quick_chips':        _QUICK_CHIPS,
-        'heat_meta':          HEAT_META,
-        'outcome_choices':    CALL_OUTCOME_CHOICES,
-        'workspace':          workspace,
-        'filters_active':     bool(q or chips or filter_rows),
+    opens_total = opened_sends.count()
+    sends_total = VariantSend.objects.filter(workspace=workspace, variant__campaign=campaign).count()
+    return render(request, 'crm/campaign_detail.html', {
+        'campaign':      campaign,
+        'variant_data':  variant_data,
+        'activity_logs': activity_logs,
+        'workspace':     workspace,
+        'outreach_vars': outreach_vars,
+        'opens':         opened_sends[:OPENS_SHOWN],
+        'opens_total':   opens_total,
+        'opens_shown':   min(opens_total, OPENS_SHOWN),
+        'sends_total':   sends_total,
+        'open_rate':     round(opens_total / sends_total * 100, 1) if sends_total else 0,
     })
 
 
+OPENS_SHOWN = 200
+
+
+@workspace_required
+def campaign_preview(request, pk, workspace, membership):
+    """
+    Read-through of every email in a campaign as a recipient would receive it,
+    with the plain-text alternative alongside and per-email sign-off.
+
+    Built for showing a client finished work, so it leads with the rendering
+    rather than the editor.
+    """
+    campaign = get_object_or_404(Campaign, pk=pk, workspace=workspace)
+    variants = list(campaign.variants.all())
+
+    counts = {'total': len(variants), 'approved': 0, 'changes_requested': 0, 'pending': 0}
+    for variant in variants:
+        counts[variant.review_status] = counts.get(variant.review_status, 0) + 1
+
+    # The people a test can be sent to: the workspace's own members, so a preview
+    # handed to a client can't be used to mail anyone outside the team.
+    members = []
+    for m in (WorkspaceMembership.objects.filter(workspace=workspace)
+              .select_related('user').order_by('user__first_name', 'user__email')):
+        if m.user.email:
+            members.append({'email': m.user.email,
+                            'name': m.user.get_full_name() or m.user.email})
+
+    return render(request, 'crm/campaign_preview.html', {
+        'campaign':  campaign,
+        'variants':  variants,
+        'counts':    counts,
+        'workspace': workspace,
+        'members':   members,
+    })
+
+
+@workspace_required
+def variant_rendered(request, pk, workspace, membership):
+    """
+    The variant's HTML on its own, for the preview page's iframe.
+
+    Served as a standalone document rather than embedded in the page because an
+    email carries its own `<head>`, table layout and Outlook conditional
+    comments. Inlining that into an application page lets the two stylesheets
+    contaminate each other, and the email is exactly what must not be altered.
+
+    Same-origin framing is allowed explicitly: the site sends X-Frame-Options
+    DENY by default, which would otherwise block our own iframe.
+    """
+    from django.http import HttpResponse
+    from django.views.decorators.clickjacking import xframe_options_sameorigin
+
+    variant = get_object_or_404(EmailVariant, pk=pk, workspace=workspace)
+
+    if variant.is_designed:
+        html = variant.body_html
+    else:
+        # A typed variant has no document of its own, so give the fragment the
+        # same neutral framing a mail client would apply.
+        html = (
+            '<!DOCTYPE html><html><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            '<style>body{margin:0;padding:24px;font:15px/1.6 -apple-system,Segoe UI,sans-serif;color:#111}</style>'
+            f'</head><body>{_email_body_to_html(variant.body)}</body></html>'
+        )
+
+    response = HttpResponse(html, content_type='text/html; charset=utf-8')
+    # Preview content is workspace data, not a public asset.
+    response['Cache-Control'] = 'private, no-store'
+    response['Content-Security-Policy'] = "sandbox; default-src 'none'; img-src https: data:; style-src 'unsafe-inline'; frame-ancestors 'self'"
+    return xframe_options_sameorigin(lambda _request: response)(request)
+
+
 @_api_workspace_required
 @require_POST
-def saved_filter_save(request, workspace, membership):
-    data      = json.loads(request.body)
-    name      = data.get('name', '').strip()
-    state     = data.get('state', {})
-    emoji     = data.get('emoji', '').strip()[:8]
-    update_id = data.get('update_id')
+def api_variant_review(request, pk, workspace, membership):
+    """Record client sign-off, or a request for changes, on one email."""
+    from django.utils import timezone as _tz
 
-    if update_id:
-        obj = get_object_or_404(SavedFilter, pk=update_id, workspace=workspace, user=request.user)
-        obj.filter_state = state
-        if emoji:
-            obj.emoji = emoji
-        obj.save(update_fields=['filter_state', 'emoji'])
-        return JsonResponse({'id': obj.pk, 'name': obj.name, 'emoji': obj.emoji, 'created': False})
+    variant = get_object_or_404(EmailVariant, pk=pk, workspace=workspace)
+    payload = json.loads(request.body or '{}')
 
-    if not name:
-        return JsonResponse({'error': 'Name is required'}, status=400)
-    if SavedFilter.objects.filter(workspace=workspace, user=request.user).count() >= 25:
-        return JsonResponse({'error': 'Maximum 25 saved filters reached'}, status=400)
-    obj, created = SavedFilter.objects.get_or_create(
-        workspace=workspace, user=request.user, name=name,
-        defaults={'filter_state': state, 'emoji': emoji},
+    status = (payload.get('status') or '').strip()
+    valid = {choice for choice, _label in EmailVariant.REVIEW_CHOICES}
+    if status not in valid:
+        return JsonResponse(
+            {'error': f'status must be one of: {", ".join(sorted(valid))}'}, status=400,
+        )
+
+    comment = (payload.get('comment') or '').strip()
+    if status == 'changes_requested' and not comment:
+        return JsonResponse(
+            {'error': 'Say what needs changing — a change request with no note is not actionable.'},
+            status=400,
+        )
+
+    variant.review_status  = status
+    variant.review_comment = comment
+    if status == 'pending':
+        variant.reviewed_at = None
+        variant.reviewed_by = ''
+    else:
+        variant.reviewed_at = _tz.now()
+        variant.reviewed_by = request.user.email or ''
+    variant.save(update_fields=[
+        'review_status', 'review_comment', 'reviewed_at', 'reviewed_by', 'last_edited_at',
+    ])
+
+    CampaignActivityLog.objects.create(
+        workspace  = workspace,
+        campaign   = variant.campaign,
+        event_type = f'client_review_{status}',
+        detail     = f'{variant.label} — {variant.get_review_status_display()}'
+                     + (f': "{comment}"' if comment else '')
+                     + (f' ({variant.reviewed_by})' if variant.reviewed_by else ''),
     )
-    if not created:
-        obj.filter_state = state
-        if emoji:
-            obj.emoji = emoji
-        obj.save(update_fields=['filter_state', 'emoji'])
-    return JsonResponse({'id': obj.pk, 'name': obj.name, 'emoji': obj.emoji, 'created': created})
+
+    return JsonResponse({
+        'ok':          True,
+        'status':      variant.review_status,
+        'status_label': variant.get_review_status_display(),
+        'comment':     variant.review_comment,
+        'reviewed_at': variant.reviewed_at.isoformat() if variant.reviewed_at else None,
+        'reviewed_by': variant.reviewed_by,
+    })
+
+
+# ── Campaign API endpoints ────────────────────────────────────────────────────
+
+@_api_workspace_required
+def api_campaigns_list(request, workspace, membership):
+    from .campaigns import get_variant_metrics
+    campaigns = Campaign.objects.filter(workspace=workspace).prefetch_related('variants').annotate(sent_count=Count('variants__sends'), reply_count=Count('variants__sends', filter=Q(variants__sends__replied=True)))
+    data = []
+    for c in campaigns:
+        variants = list(c.variants.all())
+        best_rr = max((get_variant_metrics(v)['reply_rate'] for v in variants), default=0.0)
+        data.append({
+            'id':                   c.pk,
+            'name':                 c.name,
+            'status':               c.status,
+            'active_variant_count': sum(1 for v in variants if v.status == 'active'),
+            'auto_winner_enabled':  c.auto_winner_enabled,
+            'best_reply_rate':      best_rr,
+            'created_at':           c.created_at.isoformat(),
+        })
+    return JsonResponse({'campaigns': data})
 
 
 @_api_workspace_required
 @require_POST
-def saved_filter_delete(request, pk, workspace, membership):
-    obj = get_object_or_404(SavedFilter, pk=pk, workspace=workspace, user=request.user)
-    obj.delete()
+def api_campaign_create(request, workspace, membership):
+    data = json.loads(request.body)
+    name = data.get('name', '').strip()
+    if not name:
+        return JsonResponse({'error': 'name required'}, status=400)
+    campaign = Campaign.objects.create(workspace=workspace, name=name)
+    return JsonResponse({'id': campaign.pk, 'name': campaign.name})
+
+
+@_api_workspace_required
+@require_POST
+def api_campaign_update(request, pk, workspace, membership):
+    campaign = get_object_or_404(Campaign, pk=pk, workspace=workspace)
+    data     = json.loads(request.body)
+    fields   = []
+    if 'name' in data:
+        campaign.name = data['name'].strip()
+        fields.append('name')
+    if 'status' in data and data['status'] in ('active', 'paused', 'archived'):
+        campaign.status = data['status']
+        fields.append('status')
+    if 'auto_winner_enabled' in data:
+        campaign.auto_winner_enabled = bool(data['auto_winner_enabled'])
+        fields.append('auto_winner_enabled')
+    if 'auto_winner_min_sends' in data:
+        campaign.auto_winner_min_sends = int(data['auto_winner_min_sends'])
+        fields.append('auto_winner_min_sends')
+    if 'auto_winner_min_gap' in data:
+        campaign.auto_winner_min_gap = float(data['auto_winner_min_gap'])
+        fields.append('auto_winner_min_gap')
+    if 'daily_send_limit' in data:
+        if not _is_admin(request, membership):
+            return JsonResponse({'error': 'Only workspace admins can change sending limits.'}, status=403)
+        value = data['daily_send_limit']
+        if value is not None and (isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 100000):
+            return JsonResponse({'error': 'Daily limit must be a whole number from 0 to 100000, or null.'}, status=400)
+        campaign.daily_send_limit = value
+        fields.append('daily_send_limit')
+    if fields:
+        campaign.save(update_fields=fields)
     return JsonResponse({'ok': True})
 
 
 @_api_workspace_required
 @require_POST
-def ai_contact_search(request, workspace, membership):
-    import os as _os, anthropic as _anthropic
+def api_campaign_set_default(request, pk, workspace, membership):
+    campaign = get_object_or_404(Campaign, pk=pk, workspace=workspace)
+    Campaign.objects.filter(workspace=workspace, is_default=True).update(is_default=False)
+    campaign.is_default = True
+    campaign.save(update_fields=['is_default'])
+    return JsonResponse({'ok': True})
 
-    body  = json.loads(request.body)
-    query = (body.get('query') or '').strip()
-    if not query:
-        return JsonResponse({'error': 'Query is required'}, status=400)
 
-    api_key = _os.environ.get('ANTHROPIC_API_KEY', '')
-    if not api_key:
-        return JsonResponse({'error': 'AI not configured'}, status=400)
-
-    # ── Step 1: extract structured criteria via Haiku ─────────────────────────
-    from datetime import date as _date
-    current_year = _date.today().year
-
-    system_prompt = (
-        f"You are a CRM search assistant. Today is {current_year}. "
-        "Extract structured search criteria from a natural language query about business contacts/companies.\n\n"
-        "Return ONLY valid JSON (no markdown) with these fields (omit or use [] / null if not applicable):\n"
-        "{\n"
-        '  "industry_terms": [],       // industries or business types (include synonyms)\n'
-        '  "location_terms": [],       // locations, regions, states, cities (expand abbreviations)\n'
-        '  "company_terms": [],        // company name keywords\n'
-        '  "role_terms": [],           // job titles or roles\n'
-        '  "size_terms": [],           // company size descriptors\n'
-        '  "org_type_terms": [],       // org type (nonprofit, LLC, franchise, etc)\n'
-        '  "min_founded_year": null,   // integer or null\n'
-        '  "max_founded_year": null,   // integer or null\n'
-        '  "explanation": ""           // plain-English summary of the search\n'
-        "}\n\n"
-        "Examples:\n"
-        "- \"HVAC companies in the southeast\" → industry_terms:[\"HVAC\",\"heating\",\"cooling\",\"air conditioning\",\"HVAC/R\"], "
-        "location_terms:[\"southeast\",\"Georgia\",\"Florida\",\"Alabama\",\"South Carolina\",\"Tennessee\",\"Mississippi\",\"Louisiana\",\"North Carolina\"]\n"
-        f"- \"Tire shops over 10 years old\" → industry_terms:[\"tire\",\"auto repair\",\"automotive\"], "
-        f"max_founded_year:{current_year - 10}, explanation:\"Tire shops founded more than 10 years ago\"\n"
-        "- \"CFOs at manufacturing companies\" → role_terms:[\"CFO\",\"Chief Financial Officer\"], industry_terms:[\"manufacturing\",\"production\",\"industrial\"]"
-    )
-
-    try:
-        client = _anthropic.Anthropic(api_key=api_key)
-        resp   = client.messages.create(
-            model='claude-haiku-4-5-20251001',
-            max_tokens=512,
-            system=system_prompt,
-            messages=[{'role': 'user', 'content': query}],
+@_api_workspace_required
+def api_campaign_detail(request, pk, workspace, membership):
+    from .campaigns import get_variant_metrics, significance_badge
+    campaign = get_object_or_404(Campaign, pk=pk, workspace=workspace)
+    variants = list(campaign.variants.all())
+    variant_list = []
+    for v in variants:
+        m = get_variant_metrics(v)
+        variant_list.append({
+            'id':           v.pk,
+            'label':        v.label,
+            'subject_line': v.subject_line,
+            'status':       v.status,
+            'is_winner':    v.is_winner,
+            'drift_count':  v.drift_emails.count(),
+            'metrics':      m,
+            'significance': 'needs_data',
+        })
+    active = [v for v in variant_list if v['status'] == 'active']
+    if len(active) >= 2:
+        active.sort(key=lambda x: x['metrics']['reply_rate'], reverse=True)
+        sig = significance_badge(
+            active[0]['metrics'], active[1]['metrics'],
+            campaign.auto_winner_min_sends,
         )
-        raw = resp.content[0].text.strip()
-        # Strip markdown code fences if present
-        if raw.startswith('```'):
-            raw = '\n'.join(raw.split('\n')[1:]).rstrip('`').strip()
-        criteria = json.loads(raw)
-    except Exception as exc:
-        logger.error('AI contact search extraction failed: %s', exc)
-        return JsonResponse({'error': 'AI search failed — please try again'}, status=500)
+        active[0]['significance'] = sig
+        active[1]['significance'] = sig
+    drift_warnings = [
+        v['label'] for v in variant_list
+        if v['status'] == 'active' and v['drift_count'] == 0
+    ]
+    return JsonResponse({
+        'id':                    campaign.pk,
+        'name':                  campaign.name,
+        'status':                campaign.status,
+        'auto_winner_enabled':   campaign.auto_winner_enabled,
+        'auto_winner_min_sends': campaign.auto_winner_min_sends,
+        'auto_winner_min_gap':   campaign.auto_winner_min_gap,
+        'drift_winner_variant':  campaign.drift_winner_variant_id,
+        'variants':              variant_list,
+        'drift_warnings':        drift_warnings,
+    })
 
-    # ── Step 2: score all cold_lead contacts ─────────────────────────────────
-    industry_terms = [t.lower() for t in (criteria.get('industry_terms')  or [])]
-    location_terms = [t.lower() for t in (criteria.get('location_terms')  or [])]
-    company_terms  = [t.lower() for t in (criteria.get('company_terms')   or [])]
-    role_terms     = [t.lower() for t in (criteria.get('role_terms')      or [])]
-    size_terms     = [t.lower() for t in (criteria.get('size_terms')      or [])]
-    org_type_terms = [t.lower() for t in (criteria.get('org_type_terms')  or [])]
-    min_yr         = criteria.get('min_founded_year')
-    max_yr         = criteria.get('max_founded_year')
 
-    def _hits(field_val, terms):
-        if not field_val or not terms:
-            return 0
-        fv = field_val.lower()
-        return sum(1 for t in terms if t in fv)
+@_api_workspace_required
+def api_campaign_activity(request, pk, workspace, membership):
+    campaign = get_object_or_404(Campaign, pk=pk, workspace=workspace)
+    logs = campaign.activity_logs.all()[:100]
+    return JsonResponse({'logs': [
+        {'event_type': l.event_type, 'detail': l.detail, 'occurred_at': l.occurred_at.isoformat()}
+        for l in logs
+    ]})
 
-    contacts_qs = Contact.objects.filter(
-        workspace=workspace, stage='cold_lead',
-    ).values('pk', 'industry', 'location', 'company', 'role',
-             'org_type', 'org_founded_year', 'company_size')
 
-    matches = []
-    for c in contacts_qs:
-        score  = 0
-        score += _hits(c['industry'],    industry_terms) * 3
-        score += _hits(c['location'],    location_terms) * 2
-        score += _hits(c['company'],     company_terms)  * 2
-        score += _hits(c['role'],        role_terms)     * 1
-        score += _hits(c['company_size'],size_terms)     * 1
-        score += _hits(c['org_type'],    org_type_terms) * 1
+@_api_workspace_required
+def api_campaigns_dashboard_stats(request, workspace, membership):
+    from datetime import timedelta
+    from django.utils import timezone as _tz
+    from .campaigns import get_variant_metrics, significance_badge
 
-        yr_str = (c['org_founded_year'] or '').strip()
-        if yr_str.isdigit():
-            yr = int(yr_str)
-            if (min_yr and yr < min_yr) or (max_yr and yr > max_yr):
-                score -= 3
-            elif min_yr or max_yr:
-                score += 2
+    cutoff    = _tz.now() - timedelta(days=30)
+    campaigns = Campaign.objects.filter(workspace=workspace, status='active').prefetch_related('variants')
 
-        if score > 0:
-            matches.append({'pk': c['pk'], 'score': score})
+    active_ab_tests = campaigns.count()
+    auto_winner_30d = CampaignActivityLog.objects.filter(
+        workspace=workspace,
+        event_type='auto_winner_declared',
+        occurred_at__gte=cutoff,
+    ).count()
 
-    matches.sort(key=lambda x: x['score'], reverse=True)
+    pending_sig   = 0
+    all_sends_30d = VariantSend.objects.filter(workspace=workspace, sent_at__gte=cutoff)
+    delivered_30d = all_sends_30d.filter(bounced=False).count()
+    opens_30d     = all_sends_30d.filter(opened=True).count()
+    replies_30d   = all_sends_30d.filter(replied=True).count()
+    bookings_30d  = all_sends_30d.filter(booked=True).count()
+
+    def pct(n, d):
+        return round(n / d * 100, 1) if d > 0 else 0.0
+
+    campaign_list = []
+    for c in campaigns:
+        variants     = list(c.variants.all())
+        vlist        = []
+        metrics_list = []
+        for v in variants:
+            m = get_variant_metrics(v)
+            metrics_list.append(m)
+            vlist.append({
+                'label':            v.label,
+                'sends':            m['sends'],
+                'open_rate':        m['open_rate'],
+                'reply_rate':       m['reply_rate'],
+                'booking_rate':     m['booking_rate'],
+                'status':           v.status,
+                'is_winner':        v.is_winner,
+                'significance_badge': 'needs_data',
+            })
+        if len(metrics_list) >= 2:
+            metrics_list.sort(key=lambda x: x['reply_rate'], reverse=True)
+            sig = significance_badge(metrics_list[0], metrics_list[1], c.auto_winner_min_sends)
+            for v in vlist:
+                v['significance_badge'] = sig
+            if sig != 'significant':
+                pending_sig += 1
+        campaign_list.append({'id': c.pk, 'name': c.name, 'variants': vlist})
 
     return JsonResponse({
-        'explanation': criteria.get('explanation') or query,
-        'matches':     matches,
-        'total':       len(matches),
+        'active_ab_tests':               active_ab_tests,
+        'variants_pending_significance': pending_sig,
+        'auto_winner_events_30d':        auto_winner_30d,
+        'overall_open_rate_30d':         pct(opens_30d,    delivered_30d),
+        'overall_reply_rate_30d':        pct(replies_30d,  delivered_30d),
+        'overall_booking_rate_30d':      pct(bookings_30d, delivered_30d),
+        'campaigns':                     campaign_list,
+    })
+
+
+# ── Owner's View API ──────────────────────────────────────────────────────────
+#
+# One campaign per row, the numbers an owner asks about, and the leads behind any
+# row on demand. Deliberately separate from the A/B endpoint above: that one is
+# about which *variant* is winning and is keyed on variants, while this is about
+# which *campaign* is worth someone's time and is keyed on people. A campaign
+# that sent 225 emails to 210 people reached 210 leads, not 225.
+
+_OWNER_VIEW_LEAD_LIMIT = 200
+
+
+def _owner_campaign_rows(workspace):
+    """
+    Per-campaign totals for the top table, newest campaign first.
+
+    Counted over contacts rather than sends throughout. "Leads reached" answers
+    how many people heard from this campaign, and a four-step sequence would
+    otherwise report four times the audience it has.
+    """
+    from django.db.models import Count, Q
+
+    campaigns = list(Campaign.objects.filter(workspace=workspace).order_by('-created_at'))
+    if not campaigns:
+        return []
+
+    ids = [c.pk for c in campaigns]
+
+    reached = {
+        row['variant__campaign']: row
+        for row in VariantSend.objects
+        .filter(workspace=workspace, variant__campaign__in=ids)
+        .values('variant__campaign')
+        .annotate(
+            leads=Count('contact', distinct=True),
+            sends=Count('id'),
+            replies=Count('contact', filter=Q(replied=True), distinct=True),
+            opened=Count('contact', filter=Q(opened=True), distinct=True),
+            # Permanent bounces only — the ones that suppress the contact and
+            # that warming counts. VariantSend.bounced includes soft bounces.
+            bounced=Count('contact', filter=Q(contact__email_bounced=True), distinct=True),
+        )
+    }
+
+    # AI replies and meetings hang off the contact, whose campaign FK is the last
+    # one that sent to them. Close enough to attribute by, and the only link there
+    # is: neither an AI call log nor a touchpoint records a campaign.
+    ai = {
+        row['contact__campaign']: row['n']
+        for row in AICallLog.objects
+        .filter(contact__workspace=workspace, contact__campaign__in=ids, flagged=False)
+        .values('contact__campaign')
+        .annotate(n=Count('id'))
+    }
+
+    # Meetings are hand-logged touchpoints, so there are few of them anywhere;
+    # cheaper to pull the lot and match them up here than to hand the database a
+    # list of every contact in the workspace.
+    contact_ct = ContentType.objects.get_for_model(Contact)
+    meeting_ids = list(TouchPoint.objects
+                       .filter(content_type=contact_ct, touchpoint_type='meeting')
+                       .values_list('object_id', flat=True))
+    meetings_by_campaign = {}
+    if meeting_ids:
+        campaign_of = dict(Contact.objects
+                           .filter(pk__in=set(meeting_ids), workspace=workspace, campaign__in=ids)
+                           .values_list('pk', 'campaign_id'))
+        for object_id in meeting_ids:
+            campaign_id = campaign_of.get(object_id)
+            if campaign_id:
+                meetings_by_campaign[campaign_id] = meetings_by_campaign.get(campaign_id, 0) + 1
+
+    queued = {
+        row['assigned_campaign']: row['n']
+        for row in Contact.objects
+        .filter(workspace=workspace, assigned_campaign__in=ids, stage='hopper')
+        .values('assigned_campaign')
+        .annotate(n=Count('id'))
+    }
+
+    rows = []
+    for c in campaigns:
+        hit = reached.get(c.pk, {})
+        leads = hit.get('leads', 0)
+        replies = hit.get('replies', 0)
+        variants = list(c.variants.all())
+        approved = [v for v in variants if v.review_status == 'approved']
+        rows.append({
+            'id':               c.pk,
+            'name':             c.name,
+            'status':           c.status,
+            'leads_reached':    leads,
+            'emails_sent':      hit.get('sends', 0),
+            'replies_received': replies,
+            'reply_rate':       round(replies / leads * 100, 1) if leads else 0.0,
+            'leads_opened':     hit.get('opened', 0),
+            'open_rate':        round(hit.get('opened', 0) / leads * 100, 1) if leads else 0.0,
+            'bounced':          hit.get('bounced', 0),
+            'ai_replies_sent':  ai.get(c.pk, 0),
+            'meetings_booked':  meetings_by_campaign.get(c.pk, 0),
+            'queued':           queued.get(c.pk, 0),
+            'send_on':          c.send_on.isoformat() if c.send_on else None,
+            'variants_total':   len(variants),
+            'variants_approved': len(approved),
+            # A campaign nobody has written an email for is not approved, it is
+            # empty — saying "Y" for it would approve a campaign that cannot send.
+            'approved':         bool(variants) and len(approved) == len(variants),
+        })
+    return rows
+
+
+def _owner_view_owners(workspace):
+    """
+    The people a lead can be assigned to, for the filter buttons.
+
+    Workspace members rather than the distinct values already on contacts,
+    because the point of the filter is to answer "what is Andy sitting on" before
+    anyone has assigned Andy anything. Names already in use are added on top, so
+    an owner typed in by hand is still reachable.
+    """
+    seen, owners = set(), []
+
+    def add(label):
+        key = label.strip().lower()
+        if key and key not in seen:
+            seen.add(key)
+            owners.append(label.strip())
+
+    for m in (WorkspaceMembership.objects
+              .filter(workspace=workspace)
+              .select_related('user')
+              .order_by('user__first_name', 'user__username')):
+        user = m.user
+        add(user.get_full_name() or user.username or user.email)
+
+    for value in (Contact.objects
+                  .filter(workspace=workspace)
+                  .exclude(relationship_owner='')
+                  .values_list('relationship_owner', flat=True)
+                  .distinct()[:50]):
+        add(value)
+
+    return owners
+
+
+def _owner_view_payload(workspace):
+    rows = _owner_campaign_rows(workspace)
+
+    leads = sum(r['leads_reached'] for r in rows)
+    replies = sum(r['replies_received'] for r in rows)
+    opened = sum(r['leads_opened'] for r in rows)
+
+    return {
+        'campaigns': rows,
+        'totals': {
+            'campaigns':        len(rows),
+            'leads_reached':    leads,
+            'emails_sent':      sum(r['emails_sent'] for r in rows),
+            'replies_received': replies,
+            'reply_rate':       round(replies / leads * 100, 1) if leads else 0.0,
+            'leads_opened':     opened,
+            'open_rate':        round(opened / leads * 100, 1) if leads else 0.0,
+            'bounced':          sum(r['bounced'] for r in rows),
+            'ai_replies_sent':  sum(r['ai_replies_sent'] for r in rows),
+            'meetings_booked':  sum(r['meetings_booked'] for r in rows),
+        },
+        'owners': _owner_view_owners(workspace),
+    }
+
+
+@_api_workspace_required
+def api_owner_view(request, workspace, membership):
+    return JsonResponse(_owner_view_payload(workspace))
+
+
+@_api_workspace_required
+def api_owner_view_leads(request, pk, workspace, membership):
+    """
+    The leads behind one campaign row, busiest first.
+
+    Capped rather than paged: this opens inside a dashboard row to answer "who is
+    this reaching", and a campaign with twelve thousand leads in it does not
+    answer that question better by scrolling.
+    """
+    from django.db.models import Count, Q
+
+    campaign = get_object_or_404(Campaign, pk=pk, workspace=workspace)
+    owner = (request.GET.get('owner') or '').strip()
+
+    sends = VariantSend.objects.filter(workspace=workspace, variant__campaign=campaign)
+    if owner == 'unassigned':
+        sends = sends.filter(Q(contact__relationship_owner='') |
+                             Q(contact__relationship_owner__isnull=True))
+    elif owner:
+        sends = sends.filter(contact__relationship_owner__iexact=owner)
+
+    grouped = (sends
+               .values('contact')
+               .annotate(sent=Count('id'), replies=Count('id', filter=Q(replied=True)),
+                         opens=Sum('open_count'), last_opened=Max('last_opened_at'))
+               .order_by('-sent', '-replies'))
+    total = grouped.count()
+    page = list(grouped[:_OWNER_VIEW_LEAD_LIMIT])
+
+    cfg = HeatSettings.get_for_workspace(workspace)
+    contacts = (Contact.objects
+                .filter(pk__in=[row['contact'] for row in page])
+                .prefetch_related('touchpoints'))
+    by_pk = {c.pk: c for c in contacts}
+
+    leads = []
+    for row in page:
+        contact = by_pk.get(row['contact'])
+        if contact is None:
+            continue
+        sent = row['sent']
+        leads.append({
+            'id':         contact.pk,
+            'name':       contact.name,
+            'company':    contact.company,
+            'owner':      contact.relationship_owner or '',
+            'emails_sent': sent,
+            'replies':    row['replies'],
+            'reply_rate': round(row['replies'] / sent * 100, 1) if sent else 0.0,
+            'opens':      row['opens'] or 0,
+            'last_opened': row['last_opened'].isoformat() if row['last_opened'] else None,
+            'bounced':    contact.email_bounced,
+            'score':      calculate_score(contact, cfg),
+            'heat':       contact.heat,
+            'email':      contact.email,
+            'phone':      contact.phone,
+        })
+
+    return JsonResponse({
+        'campaign': {'id': campaign.pk, 'name': campaign.name},
+        'leads':    leads,
+        'total':    total,
+        'limit':    _OWNER_VIEW_LEAD_LIMIT,
+        'owner':    owner,
+    })
+
+
+@_api_workspace_required
+@require_POST
+def api_campaign_send_date(request, pk, workspace, membership):
+    """Set or clear the day a campaign is meant to go out."""
+    from datetime import date as _date
+
+    campaign = get_object_or_404(Campaign, pk=pk, workspace=workspace)
+
+    try:
+        data = json.loads(request.body or '{}')
+    except ValueError:
+        return JsonResponse({'error': 'Invalid JSON'}, status=400)
+
+    raw = (data.get('send_on') or '').strip()
+    if not raw:
+        campaign.send_on = None
+    else:
+        try:
+            campaign.send_on = _date.fromisoformat(raw)
+        except ValueError:
+            return JsonResponse({'error': 'Date must look like 2026-09-15'}, status=400)
+    campaign.save(update_fields=['send_on'])
+
+    return JsonResponse({
+        'id': campaign.pk,
+        'send_on': campaign.send_on.isoformat() if campaign.send_on else None,
+    })
+
+
+# ── Warming API ───────────────────────────────────────────────────────────────
+
+def _weekdays_ahead(start, count):
+    """
+    The date `count` weekdays after `start`.
+
+    Used only to project when the next stage is likely to open. Weekends are
+    skipped because outreach skips them, so counting calendar days would promise a
+    Saturday advance that cannot happen.
+    """
+    day, added = start, 0
+    while added < count:
+        day += timedelta(days=1)
+        if day.weekday() < 5:
+            added += 1
+    return day
+
+
+def _warming_payload(workspace):
+    """
+    Everything the dashboard's Warming section renders, in one response.
+
+    Per-campaign metrics are included inline rather than behind a query parameter
+    so switching tabs is instant and cannot show one campaign's numbers under
+    another's label while a second request is in flight.
+    """
+    from django.utils import timezone as _tz
+
+    from . import warming as _warming
+    from .models import (
+        DEFAULT_WARMING_LADDER, WARMING_DAYS_PER_STAGE, WARMING_GATES,
+        WARMING_MIN_SAMPLE,
+    )
+
+    plan = _warming.plan_for(workspace)
+    today = _tz.localdate()
+
+    gates = {
+        key: {'hold': limits['hold'], 'back': limits['back']}
+        for key, limits in WARMING_GATES.items()
+    }
+
+    if plan is None or not plan.enabled:
+        # No ramp running. The default ladder still goes out so the UI can show
+        # what turning it on would commit to, rather than an empty panel.
+        cap = _warming.daily_cap(workspace)
+        return {
+            'enabled':    False,
+            'ladder':     plan.get_ladder() if plan else list(DEFAULT_WARMING_LADDER),
+            'stage':      plan.stage if plan else 0,
+            'cap':        cap,
+            'status':     'paused' if plan is not None else 'off',
+            'gates':      gates,
+            'min_sample': WARMING_MIN_SAMPLE,
+            'days_per_stage': WARMING_DAYS_PER_STAGE,
+            'sent_today': _warming.sent_today(workspace, today=today),
+            'campaigns':  [],
+            'events':     [],
+        }
+
+    since = plan.stage_started_on
+    metrics = _warming.stage_metrics(workspace, since)
+    days = _warming.sending_days(workspace, since) if since else 0
+    elapsed_days = max(0, (today - since).days) if since else 0
+    call, reason = _warming.verdict(metrics)
+
+    # Only a projection, and only meaningful while the ramp is actually moving. A
+    # held stage has no next date — that is the point of a hold.
+    #
+    # The missing days plus one: `evaluate` runs at the top of the outreach job,
+    # before the day's sending, so the run that completes the fifth sending day is
+    # not the run that can see five. The move happens on the one after it. Without
+    # the +1 the panel names a date the ramp provably cannot move on, which is how
+    # a working ramp gets reported as broken.
+    next_on = None
+    if plan.status != 'holding' and not plan.at_cruise():
+        if plan.calendar_days:
+            next_on = today + timedelta(days=max(1, plan.days_per_stage - elapsed_days))
+        else:
+            missing = max(0, plan.days_per_stage - days)
+            next_on = (today + timedelta(days=missing + 1) if plan.send_weekends
+                       else _weekdays_ahead(today, missing + 1))
+
+    rows = _warming.contribution(workspace, since)
+    by_id = Campaign.objects.in_bulk([row['id'] for row in rows])
+    campaigns = [
+        {
+            **row,
+            'metrics': _warming.stage_metrics(
+                workspace, since, campaign=by_id.get(row['id']),
+            ),
+        }
+        for row in rows
+    ]
+
+    return {
+        'enabled':          True,
+        'ladder':           plan.get_ladder(),
+        'stage':            plan.stage,
+        'cap':              plan.current_cap(),
+        'status':           plan.status,
+        'hold_reason':      plan.hold_reason,
+        'at_cruise':        plan.at_cruise(),
+        'stage_started_on': since.isoformat() if since else None,
+        'sending_days_at_stage': days,
+        'days_per_stage':   plan.days_per_stage,
+        'calendar_days':    plan.calendar_days,
+        'send_weekends':    plan.send_weekends,
+        'elapsed_days_at_stage': elapsed_days,
+        'next_advance_on':  next_on.isoformat() if next_on else None,
+        'sent_today':       _warming.sent_today(workspace, today=today),
+        'remaining_today':  _warming.remaining_today(workspace, today=today),
+        'gates':            gates,
+        'min_sample':       WARMING_MIN_SAMPLE,
+        'metrics':          metrics,
+        # What today's numbers would decide if the stage were up now. Shown so the
+        # panel can say "on track" rather than leaving someone to compare three
+        # percentages against three thresholds by eye.
+        'verdict':          call,
+        'verdict_reason':   reason,
+        'campaigns':        campaigns,
+        'events': [
+            {
+                'kind':     e.kind,
+                'at':       e.at.isoformat(),
+                'from_cap': e.from_cap,
+                'to_cap':   e.to_cap,
+                'detail':   e.detail,
+            }
+            for e in plan.events.all()[:12]
+        ],
+    }
+
+
+@_api_workspace_required
+def api_warming(request, workspace, membership):
+    return JsonResponse(_warming_payload(workspace))
+
+
+@_api_workspace_required
+@require_POST
+def api_warming_update(request, workspace, membership):
+    """
+    Turn the ramp on or off, and optionally set where it starts.
+
+    Admin-only: the ramp governs how much mail leaves a client's domain, which is
+    not something a member should be able to raise by an order of magnitude.
+    """
+    from .models import DEFAULT_WARMING_LADDER, WarmingPlan
+
+    if not _is_admin(request, membership):
+        return JsonResponse({'error': 'Admins only'}, status=403)
+
+    try:
+        data = json.loads(request.body or '{}')
+    except ValueError:
+        return JsonResponse({'error': 'Invalid JSON'}, status=400)
+
+    action = data.get('action')
+    if action not in ('enable', 'disable'):
+        return JsonResponse({'error': 'action must be "enable" or "disable"'}, status=400)
+
+    cadence = {}
+    if 'days_per_stage' in data:
+        value = data['days_per_stage']
+        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 365:
+            return JsonResponse({'error': 'days_per_stage must be an integer from 1 to 365'}, status=400)
+        cadence['days_per_stage'] = value
+    for field in ('calendar_days', 'send_weekends'):
+        if field in data:
+            if not isinstance(data[field], bool):
+                return JsonResponse({'error': f'{field} must be a boolean'}, status=400)
+            cadence[field] = data[field]
+
+    plan, _created = WarmingPlan.objects.get_or_create(
+        workspace=workspace,
+        defaults={'ladder': json.dumps(DEFAULT_WARMING_LADDER)},
+    )
+
+    if action == 'disable':
+        plan.enabled = False
+        plan.status = 'paused'
+        plan.save(update_fields=['enabled', 'status'])
+        return JsonResponse(_warming_payload(workspace))
+
+    ladder = data.get('ladder')
+    if ladder is not None:
+        if not isinstance(ladder, list) or not ladder:
+            return JsonResponse({'error': 'ladder must be a non-empty list'}, status=400)
+        try:
+            rungs = [int(n) for n in ladder]
+        except (TypeError, ValueError):
+            return JsonResponse({'error': 'ladder must contain whole numbers'}, status=400)
+        if any(n <= 0 for n in rungs):
+            return JsonResponse({'error': 'ladder values must be above 0'}, status=400)
+        if rungs != sorted(rungs):
+            # A ladder that goes down is not a ramp, and the advance logic would
+            # read a decrease as progress.
+            return JsonResponse({'error': 'ladder must not decrease'}, status=400)
+        plan.ladder = json.dumps(rungs)
+
+    stage = data.get('stage')
+    if stage is not None:
+        try:
+            stage = int(stage)
+        except (TypeError, ValueError):
+            return JsonResponse({'error': 'stage must be a number'}, status=400)
+        if not 0 <= stage < len(plan.get_ladder()):
+            return JsonResponse({'error': 'stage is outside the ladder'}, status=400)
+        plan.stage = stage
+
+    for field, value in cadence.items():
+        setattr(plan, field, value)
+    plan.enabled = True
+    # Cleared so enabling reopens the window from today. Resuming a plan that was
+    # paused for a fortnight must not count that fortnight as evidence.
+    plan.stage_started_on = None
+    plan.last_evaluated_on = None
+    plan.sending_days_at_stage = 0
+    plan.hold_reason = ''
+    plan.status = 'ramping'
+    plan.save()
+
+    # Opens the first window immediately, so the panel has a start date and a cap
+    # to show without waiting for tomorrow's cron.
+    from . import warming as _warming
+    _warming.evaluate(workspace)
+
+    return JsonResponse(_warming_payload(workspace))
+
+
+# ── Variant API endpoints ─────────────────────────────────────────────────────
+
+@_api_workspace_required
+@require_POST
+def api_variant_create(request, campaign_pk, workspace, membership):
+    campaign = get_object_or_404(Campaign, pk=campaign_pk, workspace=workspace)
+    data     = json.loads(request.body)
+    label    = data.get('label', '').strip()
+    if not label:
+        count = campaign.variants.count() + 1
+        label = f'Email {chr(64 + min(count, 26))}'  # A, B, C…
+    variant = EmailVariant.objects.create(
+        campaign     = campaign,
+        workspace    = workspace,
+        label        = label,
+        subject_line = data.get('subject_line', '').strip(),
+        body         = data.get('body', '').strip(),
+        status       = 'paused' if getattr(request, 'assistant_worker', False) else 'active',
+    )
+    drift_warning = None
+    if campaign.status == 'active':
+        drift_warning = f'Variant "{variant.label}" has no drift emails configured. Leads who receive this variant will not receive follow-up emails.'
+    return JsonResponse({'id': variant.pk, 'label': variant.label, 'drift_warning': drift_warning})
+
+
+@_api_workspace_required
+@require_POST
+def api_variant_update(request, pk, workspace, membership):
+    variant = get_object_or_404(EmailVariant, pk=pk, workspace=workspace)
+    data    = json.loads(request.body)
+    fields  = []
+    for f in ('label', 'subject_line', 'body'):
+        if f in data:
+            setattr(variant, f, data[f].strip())
+            fields.append(f)
+
+    if 'track' in data:
+        variant.track = (data['track'] or '').strip().lower()[:20]
+        fields.append('track')
+
+    # Step and cadence. Rejected rather than clamped when nonsensical, because
+    # silently turning a typo into a 0-day delay would send the next email in the
+    # series immediately.
+    for f, minimum in (('step_number', 1), ('delay_days', 0)):
+        if f not in data:
+            continue
+        try:
+            value = int(data[f])
+        except (TypeError, ValueError):
+            return JsonResponse({'error': f'{f} must be a whole number.'}, status=400)
+        if value < minimum:
+            return JsonResponse(
+                {'error': f'{f} must be {minimum} or more.'}, status=400)
+        if f == 'delay_days' and value > 365:
+            return JsonResponse(
+                {'error': 'A delay longer than a year is almost certainly a mistake.'},
+                status=400)
+        setattr(variant, f, value)
+        fields.append(f)
+
+    if fields:
+        fields.append('last_edited_at')
+        variant.save(update_fields=fields)
+    return JsonResponse({'ok': True})
+
+
+# ── Test sends ────────────────────────────────────────────────────────────────
+
+TEST_UNSUBSCRIBE_TOKEN = 'test-send'
+TEST_SEND_TAG          = 'test_send'
+TEST_SENDS_PER_HOUR    = 20
+
+# Stand-in merge values for an address that isn't a contact, so a test shows
+# what personalisation looks like rather than blanks.
+_TEST_SAMPLE = {
+    'name': 'Alex Sample', 'company': 'Sample Company', 'role': 'Marketing Director',
+    'industry': 'Hospitality', 'location': 'Dallas, TX',
+}
+
+
+def _send_test_copy(workspace, cfg, variant, to, sender, *, prefix='[Test]', merge_from=None):
+    """Send one variant to `to` as a test: rendered as a recipient gets it, recorded nowhere.
+
+    Writes no EmailThread, VariantSend or Contact, so warming never counts it, and
+    is tagged so the bounce webhook ignores it. Merge fields come from `merge_from`
+    (a real contact, read but never saved) or sample values; the unsubscribe link
+    is the inert test page, so nobody's real opt-out token is minted or exposed.
+    Raises whatever the Resend call raises.
+    """
+    from .services.resend import send as _resend_send
+
+    fields = ({k: getattr(merge_from, k) or '' for k in _TEST_SAMPLE}
+              if merge_from is not None else _TEST_SAMPLE)
+    stand_in = Contact(workspace=workspace, email=to, **fields)
+
+    base_url = django_settings.BASE_URL.rstrip('/')
+    extra    = {'{{unsubscribe_url}}': f'{base_url}/u/{TEST_UNSUBSCRIBE_TOKEN}/'}
+    subject  = f'{prefix} ' + _render_template(variant.subject_line, stand_in, workspace, extra=extra)
+    html_body, text = _variant_email_parts(variant, stand_in, workspace, extra=extra)
+
+    from_addr = _from_address(cfg, UserProfile.get_for_user(sender))
+    _resend_send(
+        cfg.resend_api_key,
+        from_addr=from_addr,
+        to=[to],
+        subject=subject[:500],
+        reply_to=from_addr,
+        custom_variables={'model_type': TEST_SEND_TAG, 'object_id': str(variant.pk)},
+        html=html_body,
+        text=text,
+    )
+
+
+@_api_workspace_required
+@require_POST
+def api_campaign_send_test(request, campaign_pk, workspace, membership):
+    """Send one of a campaign's emails to a single address, outside the ramp.
+
+    Warming counts outbound EmailThread rows (the daily cap) and VariantSend rows
+    (deliverability metrics), so a test writes neither — and no Contact either.
+    That is the whole point: reviewing an email must not spend the domain's daily
+    budget or skew the bounce and complaint rates the ramp steps on. The send is
+    tagged so a bounce or complaint on it is ignored by the webhook rather than
+    matched by address onto a real contact.
+
+    Paused emails can be tested; that is how an import is reviewed before it goes
+    into rotation. Capped per workspace per hour, since sends that sit outside the
+    daily cap need some ceiling of their own.
+    """
+    from django.core.exceptions import ValidationError
+    from django.core.validators import validate_email
+    from django.utils import timezone as _tz
+    from .unsubscribe import suppressed_reason as _suppressed
+
+    campaign = get_object_or_404(Campaign, pk=campaign_pk, workspace=workspace)
+    try:
+        data = json.loads(request.body or '{}')
+    except json.JSONDecodeError:
+        return JsonResponse({'error': 'Invalid JSON'}, status=400)
+    if not isinstance(data, dict):
+        return JsonResponse({'error': 'Invalid JSON'}, status=400)
+
+    to = str(data.get('email') or '').strip()
+    try:
+        validate_email(to)
+    except ValidationError:
+        return JsonResponse({'error': 'Enter one valid email address.'}, status=400)
+
+    try:
+        variant_id = int(data.get('variant_id'))
+    except (TypeError, ValueError):
+        return JsonResponse({'error': 'Choose which email to send.'}, status=400)
+    variant = campaign.variants.filter(pk=variant_id, workspace=workspace).first()
+    if variant is None:
+        return JsonResponse({'error': 'That email is not in this campaign.'}, status=400)
+
+    cfg = HeatSettings.get_for_workspace(workspace)
+    if not cfg.resend_api_key:
+        return JsonResponse({'error': 'This workspace has no Resend API key.'}, status=400)
+
+    # Someone who opted out, bounced or complained is not mailed, test or not.
+    matches = list(Contact.objects.filter(workspace=workspace, email__iexact=to))
+    for existing in matches:
+        blocked = _suppressed(existing)
+        if blocked:
+            return JsonResponse(
+                {'error': f'{to} is suppressed in this workspace ({blocked}).'}, status=400)
+
+    recent = CampaignActivityLog.objects.filter(
+        workspace=workspace, event_type='test_sent',
+        occurred_at__gte=_tz.now() - timedelta(hours=1),
+    ).count()
+    if recent >= TEST_SENDS_PER_HOUR:
+        return JsonResponse(
+            {'error': f'Test sends are limited to {TEST_SENDS_PER_HOUR} an hour. Try again shortly.'},
+            status=429)
+
+    match = matches[0] if matches else None
+    try:
+        _send_test_copy(workspace, cfg, variant, to, request.user, merge_from=match)
+    except Exception as exc:
+        logger.warning('Test send for variant %s failed: %s', variant.pk, exc)
+        return JsonResponse({'error': f'Resend refused the send: {exc}'}, status=502)
+
+    CampaignActivityLog.objects.create(
+        campaign=campaign, workspace=workspace, event_type='test_sent',
+        detail=f'{request.user.email} sent a test of "{variant.label}" to {to}',
+    )
+    return JsonResponse({
+        'ok': True,
+        'to': to,
+        'variant': variant.label,
+        'personalised_from': 'contact' if match else 'sample',
+    })
+
+
+@_api_workspace_required
+@require_POST
+def api_campaign_import_pdf(request, campaign_pk, workspace, membership):
+    """Take a PDF or an HTML mockup of an email and hand it to a converter thread.
+
+    The reply is immediate and carries an import id — reading a PDF with a vision
+    model runs well past the point where a web worker should still be holding the
+    connection, so the page polls instead. HTML mockups share the same row and
+    polling; only the converter differs.
+    """
+    import threading
+
+    from .services import html_email, pdf_email
+    from .tasks import run_html_email_import, run_pdf_email_import
+
+    campaign = get_object_or_404(Campaign, pk=campaign_pk, workspace=workspace)
+    upload   = request.FILES.get('file')
+    if not upload:
+        return JsonResponse({'error': 'No file provided'}, status=400)
+
+    name  = (upload.name or 'email.pdf')[:255]
+    lower = name.lower()
+    if lower.endswith('.pdf'):
+        runner, limit, kind = run_pdf_email_import, pdf_email.MAX_BYTES, 'PDF'
+    elif lower.endswith(('.html', '.htm')):
+        runner, limit, kind = run_html_email_import, html_email.MAX_BYTES, 'HTML file'
+    else:
+        return JsonResponse({'error': 'Upload a PDF or an .html file.'}, status=400)
+    if upload.size > limit:
+        return JsonResponse({'error':
+            f'That {kind} is {upload.size / 1024 / 1024:.0f} MB — the limit is '
+            f'{limit // 1024 // 1024} MB.'}, status=400)
+
+    job = PdfEmailImport.objects.create(
+        workspace = workspace,
+        campaign  = campaign,
+        user      = request.user if request.user.is_authenticated else None,
+        filename  = name,
+        pdf       = upload,
+    )
+
+    threading.Thread(
+        target=runner, args=(job.pk,), daemon=True,
+    ).start()
+
+    return JsonResponse({'import_id': job.pk, 'filename': job.filename})
+
+
+@_api_workspace_required
+def api_pdf_import_status(request, pk, workspace, membership):
+    from datetime import timedelta
+
+    from django.utils import timezone as _tz
+
+    job = get_object_or_404(PdfEmailImport, pk=pk, workspace=workspace)
+
+    # The converter runs in a thread inside the web process, so a deploy or a
+    # worker restart takes it with it and leaves this row mid-flight. Nothing
+    # else would ever close it out, and a spinner that never resolves is worse
+    # than a plain failure.
+    if job.status in ('pending', 'running') and job.created_at < _tz.now() - timedelta(minutes=15):
+        job.status = 'failed'
+        job.error  = ('The conversion stopped before it finished — the server most '
+                      'likely restarted. Upload the PDF again.')
+        job.completed_at = _tz.now()
+        job.save(update_fields=['status', 'error', 'completed_at'])
+
+    return JsonResponse({
+        'status':       job.status,
+        'error':        job.error if job.status == 'failed' else '',
+        'notes':        job.error if job.status == 'done' else '',
+        'pages':        job.pages,
+        'images_found': job.images_found,
+        'variant_id':   job.variant_id,
+        'variant_label': job.variant.label if job.variant else '',
+    })
+
+
+@_api_workspace_required
+@require_POST
+def api_variant_toggle(request, pk, workspace, membership):
+    variant = get_object_or_404(EmailVariant, pk=pk, workspace=workspace)
+    variant.status = 'paused' if variant.status == 'active' else 'active'
+    variant.save(update_fields=['status'])
+    drift_warning = None
+    if variant.status == 'active' and variant.drift_emails.count() == 0:
+        drift_warning = f'Variant "{variant.label}" has no drift emails configured. Leads who receive this variant will not receive follow-up emails.'
+    return JsonResponse({'status': variant.status, 'drift_warning': drift_warning})
+
+
+@_api_workspace_required
+def api_variant_metrics(request, pk, workspace, membership):
+    from .campaigns import get_variant_metrics
+    variant = get_object_or_404(EmailVariant, pk=pk, workspace=workspace)
+    return JsonResponse(get_variant_metrics(variant))
+
+
+@_api_workspace_required
+def api_variant_metrics_timeseries(request, pk, workspace, membership):
+    from django.db.models.functions import TruncDate
+    from django.db.models import Q
+    variant = get_object_or_404(EmailVariant, pk=pk, workspace=workspace)
+    rows = (
+        variant.sends.annotate(day=TruncDate('sent_at'))
+        .values('day')
+        .annotate(
+            total=Count('id'),
+            opens=Count('id', filter=Q(opened=True)),
+            replies=Count('id', filter=Q(replied=True)),
+            bookings=Count('id', filter=Q(booked=True)),
+        )
+        .order_by('day')
+    )
+
+    def pct(n, d):
+        return round(n / d * 100, 1) if d > 0 else 0.0
+
+    return JsonResponse({'timeseries': [
+        {
+            'date':         r['day'].isoformat(),
+            'sends':        r['total'],
+            'open_rate':    pct(r['opens'],    r['total']),
+            'reply_rate':   pct(r['replies'],  r['total']),
+            'booking_rate': pct(r['bookings'], r['total']),
+        }
+        for r in rows
+    ]})
+
+
+# ── Drift-variant email API endpoints ────────────────────────────────────────
+
+@_api_workspace_required
+@require_POST
+def api_drift_variant_create(request, variant_pk, workspace, membership):
+    variant = get_object_or_404(EmailVariant, pk=variant_pk, workspace=workspace)
+    data    = json.loads(request.body)
+    order   = variant.drift_emails.count() + 1
+    dve     = DriftVariantEmail.objects.create(
+        variant      = variant,
+        workspace    = workspace,
+        order        = int(data.get('order', order)),
+        delay_days   = int(data.get('delay_days', 3)),
+        subject_line = data.get('subject_line', '').strip(),
+        body         = data.get('body', '').strip(),
+    )
+    return JsonResponse({'id': dve.pk, 'order': dve.order})
+
+
+@_api_workspace_required
+@require_POST
+def api_drift_variant_update(request, drift_pk, workspace, membership):
+    dve    = get_object_or_404(DriftVariantEmail, pk=drift_pk, workspace=workspace)
+    data   = json.loads(request.body)
+    fields = []
+    for f in ('order', 'delay_days', 'subject_line', 'body'):
+        if f in data:
+            setattr(dve, f, data[f] if f in ('order', 'delay_days') else str(data[f]).strip())
+            fields.append(f)
+    if fields:
+        dve.save(update_fields=fields)
+    return JsonResponse({'ok': True})
+
+
+@_api_workspace_required
+@require_POST
+def api_drift_variant_delete(request, drift_pk, workspace, membership):
+    dve = get_object_or_404(DriftVariantEmail, pk=drift_pk, workspace=workspace)
+    dve.delete()
+    return JsonResponse({'ok': True})
+
+
+@workspace_required
+def pe_intelligence(request, workspace, membership):
+    if not _is_admin(request, membership):
+        return redirect('dashboard')
+    return render(request, 'crm/pe_intelligence.html', {
+        'pe_api_url': django_settings.PE_API_URL,
+        'pe_api_key': django_settings.PE_API_KEY,
     })

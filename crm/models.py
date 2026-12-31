@@ -351,6 +351,16 @@ class Contact(models.Model):
     name               = models.CharField(max_length=200)
     email              = models.EmailField(blank=True)
     phone              = models.CharField(max_length=50, blank=True, default='')
+    phone_lookup = models.JSONField(default=dict, blank=True)
+
+    @property
+    def phone_lookup_label(self):
+        result = self.phone_lookup or {}
+        if result.get('input') != self.phone:
+            return 'Not checked'
+        return {'valid': 'Valid number format (Twilio)', 'invalid': 'Invalid number (Twilio)',
+                'needs_country': 'Country code needed', 'error': 'Lookup unavailable; retry needed'}.get(result.get('status'), 'Not checked')
+
     company            = models.CharField(max_length=200, blank=True)
     company_domain     = models.CharField(max_length=200, blank=True, default='')
     role               = models.CharField(max_length=200, blank=True, verbose_name='Role / Title')

@@ -1,0 +1,5 @@
+[deploy]
+startCommand = "/bin/sh -c 'if [ \"$WVVY_AUTOMATION_ENABLED\" != \"true\" ]; then echo \"Cloned automation paused; enable explicitly before running.\"; exit 0; fi; /app/.venv/bin/python manage.py migrate --noinput && /app/.venv/bin/python manage.py collectstatic --noinput && /app/.venv/bin/gunicorn config.wsgi --bind 0.0.0.0:$PORT --log-file - --access-logfile -'"
+restartPolicyType = "NEVER"
+numReplicas = 1
+cronSchedule = "*/30 * * * *"

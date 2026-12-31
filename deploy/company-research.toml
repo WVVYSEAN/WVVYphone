@@ -1,0 +1,4 @@
+[deploy]
+startCommand = "/bin/sh -c 'if [ \"$WVVY_AUTOMATION_ENABLED\" != \"true\" ]; then echo \"Cloned automation paused; enable explicitly before running.\"; exit 0; fi; /app/.venv/bin/python manage.py enrich_company_details --workspace 8 --limit 1745'"
+restartPolicyType = "NEVER"
+numReplicas = 1

@@ -1,0 +1,5 @@
+[deploy]
+startCommand = "/bin/sh -c 'if [ \"$WVVY_AUTOMATION_ENABLED\" != \"true\" ]; then echo \"Cloned automation paused; enable explicitly before running.\"; exit 0; fi; /app/.venv/bin/python manage.py sync_sec_edgar --workspace 8'"
+restartPolicyType = "NEVER"
+numReplicas = 1
+cronSchedule = "0 11 * * *"

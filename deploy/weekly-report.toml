@@ -1,0 +1,5 @@
+[deploy]
+startCommand = "/bin/sh -c 'if [ \"$WVVY_AUTOMATION_ENABLED\" != \"true\" ]; then echo \"Cloned automation paused; enable explicitly before running.\"; exit 0; fi; /app/.venv/bin/python manage.py send_weekly_report'"
+restartPolicyType = "NEVER"
+numReplicas = 1
+cronSchedule = "0 0,23 * * 5,6"
